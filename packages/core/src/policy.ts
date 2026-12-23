@@ -6,7 +6,7 @@ const aliases: Record<string, string[]> = {
   peanut: ['peanuts', 'groundnut', 'groundnuts', 'moongphali', 'mungfali'],
   tree_nut: ['tree nuts', 'cashew', 'cashews', 'almond', 'almonds', 'walnut', 'walnuts'],
   gluten: ['wheat'],
-  shellfish: ['prawn', 'prawns', 'shrimp', 'crab'],
+  shellfish: ['prawn', 'prawns', 'shrimp', 'crab', 'crabs'],
   soy: ['soya', 'soybean'],
   egg: ['eggs']
 };

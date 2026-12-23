@@ -37,3 +37,22 @@ Run `pnpm typecheck`, `pnpm test` and `pnpm build`. The tests exercise the route
 
 Codex implemented the search endpoint, policy, tests and documentation using the supplied dataset and project plan.
 
+
+## Menus and carts
+
+POST /api/restaurants/R001/menu with a JSON body containing city, diet and allergens. The menu lists all variants by ID. Check orderable and blocked_reasons before offering a dish. The endpoint uses caller-supplied preferences for browsing only.
+
+```powershell
+$body = @{city='Bengaluru'; diet='veg'; allergens=@('peanut')} | ConvertTo-Json
+$menu = Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/api/restaurants/R001/menu' -ContentType 'application/json' -Body $body
+$menu.dishes | Select-Object dish_id,name,price,orderable,blocked_reasons
+```
+
+For persistent carts apply packages/db/cart.sql once to an empty PostgreSQL database. Pass a pg Pool to postgresCart in packages/db/cart.ts. Its add, update and view methods take a trusted user ID and server-loaded profile. Authentication and public cart routes are pending. Tests use embedded PostgreSQL and need no database credentials.
+
+- Add accepts dish_id and optional quantity, replace_cart, exclude_allergens, max_total and max_eta_minutes. Repeated adds merge. Replacing the restaurant retains existing safety constraints.
+- Update sets an absolute quantity. Zero removes a line. A replacement uses replace_with_dish_id and merges into an existing destination. Emptying resets constraints. Each successful edit advances the version.
+- Cart totals use integer rupees. ETA uses the longest prep time plus one trip. Explicit price and ETA limits can only tighten on add. Default budgets and totals above ₹2,000 flag a later confirmation requirement. Checkout is pending.
+- Prices and availability come from the supplied JSON snapshot. The SQL migration covers carts and lines only. Full user and catalogue migrations remain pending.
+
+Run `pnpm test` for the policy matrix, sample feasibility, menu and transaction tests. Codex implemented this milestone and documented the search failure in docs/EVAL_LOG.md.
