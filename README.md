@@ -56,3 +56,19 @@ For persistent carts apply packages/db/cart.sql once to an empty PostgreSQL data
 - Prices and availability come from the supplied JSON snapshot. The SQL migration covers carts and lines only. Full user and catalogue migrations remain pending.
 
 Run `pnpm test` for the policy matrix, sample feasibility, menu and transaction tests. Codex implemented this milestone and documented the search failure in docs/EVAL_LOG.md.
+
+## Checkout and simulated delivery (milestone 2)
+
+Apply `packages/db/cart.sql` followed by `packages/db/orders.sql` to PostgreSQL. The server creates `orderService(postgresTransaction(pool))`. These are internal methods for the future authenticated routes and MCP tools. The host supplies the authenticated user ID and a freshly loaded profile with `address_line`. Use the same identity for every step.
+
+1. Call `preview(userId, profile, { max_total })` with an optional hard cap. Show the items, address, total, warnings, and ETA. Keep the returned confirmation ID private. It expires after ten minutes.
+2. After explicit approval, call `place(userId, profile, { confirmation_id })`. If the response is `second_confirmation_required`, show the reasons and wait for a new approval before using the new ID. Totals above ₹2,000 or the default budget need one extra approval. The service checks token use and cart state. The host is responsible for obtaining human approval.
+3. Use `track(userId)` for the latest order or pass `{ order_id }` for a specific order. Use `cancel(userId, { order_id })` before preparation starts. An edited cart needs a fresh preview. A replay returns CONFIRMATION_USED and the existing order ID when available.
+
+The simulator records PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED at 0, 15, 60, 120 and 210 seconds. Set the optional server variable `SIM_SPEED` to a positive multiplier (default 1). At 2, preparation starts after 30 seconds. Speed is saved at placement. Each read computes the current status from database time and records missed events once. The simulated timeline is independent of the catalogue ETA in minutes.
+
+### Run the checkout tests
+
+`pnpm test` runs the simulator and embedded PostgreSQL suite. For multi-connection testing, set `TEST_DATABASE_URL` to a disposable PostgreSQL 17 database with permission to create schemas and run `pnpm exec vitest run tests/postgres.test.ts`. The tests create and remove a unique schema. Without that variable, the four PostgreSQL race and rollback tests are skipped. The test runner never uses DATABASE_URL as a fallback.
+
+Codex implemented the order service, simulator, SQL migration and regression tests.

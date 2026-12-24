@@ -1,8 +1,8 @@
 import type { Pool } from 'pg';
-import { cartService } from '../core/src/cart';
+import { cartService, type Transaction } from '../core/src/cart';
 
-export function postgresCart(pool: Pool) {
-  return cartService(async work => {
+export function postgresTransaction(pool: Pool): Transaction {
+  return async work => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -15,5 +15,9 @@ export function postgresCart(pool: Pool) {
     } finally {
       client.release();
     }
-  });
+  };
+}
+
+export function postgresCart(pool: Pool) {
+  return cartService(postgresTransaction(pool));
 }

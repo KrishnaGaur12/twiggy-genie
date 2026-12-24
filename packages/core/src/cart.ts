@@ -18,7 +18,7 @@ const editInput = z.strictObject({
   replace_with_dish_id: dishId.optional()
 }).refine(edit => edit.quantity > 0 || !edit.replace_with_dish_id);
 
-type Query = (sql: string, params: unknown[]) => Promise<unknown[]>;
+export type Query = (sql: string, params: unknown[]) => Promise<unknown[]>;
 export type Transaction = <T>(work: (query: Query) => Promise<T>) => Promise<T>;
 type Cart = {
   id: string;
@@ -49,7 +49,7 @@ function insert(cart: Cart, id: string, quantity: number) {
   cart.lines.set(id, next);
 }
 
-function describe(cart: Cart, profile: Profile) {
+export function describeCart(cart: Cart, profile: Profile) {
   const limits = restrictions([...profile.allergens, ...cart.extra_allergens]);
   const policy = { city: profile.city, diet: profile.diet, ...limits };
   let total = 0;
@@ -84,6 +84,19 @@ function describe(cart: Cart, profile: Profile) {
   };
 }
 
+export async function loadActiveCart(query: Query, userId: string, missing = 'CART_CHANGED'): Promise<Cart> {
+  const [row] = await query(
+    "SELECT id, version, extra_allergens, max_total, max_eta_minutes FROM carts WHERE user_id=$1 AND status='active' FOR UPDATE",
+    [userId]
+  ) as Omit<Cart, 'lines'>[];
+  if (!row) throw new CartError(missing);
+  const lines = await query(
+    'SELECT dish_id, quantity FROM cart_items JOIN carts ON carts.id=cart_id WHERE user_id=$1 AND cart_id=$2 ORDER BY dish_id',
+    [userId, row.id]
+  ) as { dish_id: string; quantity: number }[];
+  return { ...row, lines: new Map(lines.map(line => [line.dish_id, line.quantity])) };
+}
+
 // The caller supplies an authenticated identity and a server-loaded profile.
 // Lock before reading lines so two writers cannot compute from the same version.
 export function cartService(transaction: Transaction) {
@@ -91,17 +104,8 @@ export function cartService(transaction: Transaction) {
     if (!userId.trim()) throw new CartError('VALIDATION');
     return transaction(async query => {
       await query("INSERT INTO carts(user_id) VALUES ($1) ON CONFLICT DO NOTHING", [userId]);
-      const [row] = await query(
-        "SELECT id, version, extra_allergens, max_total, max_eta_minutes FROM carts WHERE user_id=$1 AND status='active' FOR UPDATE",
-        [userId]
-      ) as Omit<Cart, 'lines'>[];
-      if (!row) throw new CartError('CART_CHANGED');
-      const lines = await query(
-        'SELECT dish_id, quantity FROM cart_items JOIN carts ON carts.id=cart_id WHERE user_id=$1 AND cart_id=$2 ORDER BY dish_id',
-        [userId, row.id]
-      ) as { dish_id: string; quantity: number }[];
-      const cart: Cart = { ...row, lines: new Map(lines.map(line => [line.dish_id, line.quantity])) };
-      if (!change) return describe(cart, profile);
+      const cart = await loadActiveCart(query, userId);
+      if (!change) return describeCart(cart, profile);
       change(cart);
       cart.version++;
       if (!cart.lines.size) {
@@ -109,7 +113,7 @@ export function cartService(transaction: Transaction) {
         cart.max_total = null;
         cart.max_eta_minutes = null;
       }
-      const result = describe(cart, profile);
+      const result = describeCart(cart, profile);
       await query(
         `UPDATE carts SET restaurant_id=$3, version=$4, extra_allergens=$5, max_total=$6, max_eta_minutes=$7
          WHERE user_id=$1 AND id=$2`,
