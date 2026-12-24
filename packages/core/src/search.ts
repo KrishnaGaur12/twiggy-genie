@@ -25,19 +25,28 @@ export const searchInput = z.strictObject({
 }).refine(input => input.min_spice <= input.max_spice, 'Invalid spice range');
 
 export function searchMenu(input: z.output<typeof searchInput>) {
+  const { matches, warnings } = matchingDishes(input);
+  return {
+    count: matches.length, matches: matches.slice(0, input.limit), warnings,
+    no_match_reason: matches.length ? null : 'No open menu matches all selected filters.'
+  };
+}
+
+export function matchingDishes(input: z.output<typeof searchInput>, includeClosed = false) {
   const city = cities.get(input.city)!;
   const profile = { city, diet: input.diet, ...restrictions(input.allergens) };
   const terms = input.query?.toLowerCase().split(/\s+/) ?? [];
   const matches = [];
   for (const restaurant of restaurants) {
-    if (restaurant.city !== city || !restaurant.is_open || restaurant.rating < input.min_rating) continue;
+    if (restaurant.city !== city || (!includeClosed && !restaurant.is_open) || restaurant.rating < input.min_rating) continue;
     if (input.cuisine && restaurant.cuisine.toLowerCase() !== input.cuisine.toLowerCase()) continue;
     const travel = travelFor(restaurant);
     const restaurantName = displayName(restaurant.name, 'Restaurant ' + restaurant.id);
     const venue = [restaurantName, restaurant.cuisine].join(' ').toLowerCase();
     const venueMatch = terms.every(term => venue.includes(term));
     for (const dish of menus.get(restaurant.id) ?? []) {
-      if (evaluateDish(dish, restaurant, profile).length) continue;
+      const reasons = evaluateDish(dish, restaurant, profile);
+      if (reasons.some(reason => !(includeClosed && reason === 'RESTAURANT_CLOSED'))) continue;
       const total = dish.price * input.quantity;
       const eta = dish.prep_minutes + travel;
       if (total > (input.max_total ?? Infinity) || eta > (input.max_eta_minutes ?? Infinity)) continue;
@@ -50,16 +59,14 @@ export function searchMenu(input: z.output<typeof searchInput>) {
         allergens: dish.allergens, spice_level: dish.spice_level, unit_price: dish.price,
         quantity: input.quantity, total, eta_minutes: eta, rating: dish.rating,
         restaurant: { id: restaurant.id, name: restaurantName, city,
-          cuisine: restaurant.cuisine, rating: restaurant.rating }
+          cuisine: restaurant.cuisine, rating: restaurant.rating, is_open: restaurant.is_open }
       });
     }
   }
   matches.sort((a, b) => b.rating - a.rating || a.eta_minutes - b.eta_minutes ||
     a.total - b.total || a.dish_id.localeCompare(b.dish_id));
   return {
-    count: matches.length,
-    matches: matches.slice(0, input.limit),
-    warnings: profile.unverified.map(name => 'Catalogue cannot verify this allergen: ' + name),
-    no_match_reason: matches.length ? null : 'No open menu matches all selected filters.'
+    matches,
+    warnings: profile.unverified.map(name => 'Catalogue cannot verify this allergen: ' + name)
   };
 }

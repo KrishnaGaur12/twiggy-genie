@@ -16,10 +16,10 @@ type OrderRow = {
   eta_minutes: number; placed_at: Date; cancelled_at: Date | null; sim_speed: number; status: Status;
 };
 
-const previewInput = z.strictObject({ max_total: z.int32().nonnegative().optional() });
-const placeInput = z.strictObject({ confirmation_id: z.string().regex(/^[\w-]{43}$/) });
-const trackInput = z.strictObject({ order_id: z.uuid().optional() });
-const cancelInput = z.strictObject({ order_id: z.uuid() });
+export const previewInput = z.strictObject({ max_total: z.int32().nonnegative().optional() });
+export const placeInput = z.strictObject({ confirmation_id: z.string().regex(/^[\w-]{43}$/) });
+export const trackInput = z.strictObject({ order_id: z.uuid().optional() });
+export const cancelInput = z.strictObject({ order_id: z.uuid() });
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 
 export class OrderError extends Error {

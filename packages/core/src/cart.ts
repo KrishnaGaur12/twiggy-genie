@@ -4,7 +4,7 @@ import { allergens, type Profile } from './menu';
 import { evaluateDish, restrictions } from './policy';
 
 const dishId = z.string().trim().min(1).max(80);
-const addInput = z.strictObject({
+export const addInput = z.strictObject({
   dish_id: dishId,
   quantity: z.int().min(1).max(50).default(1),
   replace_cart: z.boolean().default(false),
@@ -12,7 +12,7 @@ const addInput = z.strictObject({
   max_total: z.int32().nonnegative().optional(),
   max_eta_minutes: z.int32().positive().optional()
 });
-const editInput = z.strictObject({
+export const editInput = z.strictObject({
   dish_id: dishId,
   quantity: z.int().min(0).max(50),
   replace_with_dish_id: dishId.optional()

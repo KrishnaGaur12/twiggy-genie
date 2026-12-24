@@ -1,6 +1,63 @@
-# Twiggy Genie • Menu search
+# Twiggy Genie
 
-The first feature is a read-only Next.js search API over the supplied challenge catalogue. No API key or database account is required. There is no browser UI yet.
+The Next.js app exposes authenticated food ordering over MCP. The server uses PostgreSQL for isolated profiles, carts, confirmations and orders. The supplied catalogue powers menu browsing and dietary checks.
+
+## Milestone 3 • Connect an MCP client locally
+
+Run Node 22+ with pnpm and a PostgreSQL database. In PowerShell, set DATABASE_URL in your terminal or use a private .env.local in the repo root. For a terminal variable, use the database connection string supplied by your provider and run the following:
+
+```powershell
+pnpm install --frozen-lockfile
+$env:APP_URL = 'http://localhost:3000'
+pnpm run db:migrate
+pnpm dev
+```
+
+The migration applies the cart, checkout and token schemas in one transaction. If you use a root .env.local file, run `node --env-file=.env.local packages/db/migrate.mjs` and `node --env-file=.env.local node_modules/next/dist/bin/next dev apps/web` instead of the last two commands. The menu uses the supplied JSON files.
+
+### Issue a test token
+
+```powershell
+$base = 'http://localhost:3000'
+$profile = @{diet='veg'; allergens=@('peanut'); city='Bengaluru'; budget=500} | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri "$base/api/eval/token" -ContentType 'application/json' -Body $profile).token
+```
+
+POST /api/eval/token returns only a token. Every request creates an isolated synthetic user with a test address and an empty order history. Eval profiles cannot select an existing account. Diet is required. Accepted values are veg, jain, eggetarian and nonveg, with vegetarian and non-veg aliases. The default city is Bengaluru. Allergens default to an empty list. Budget is optional, in whole rupees. Unknown diets and cities give HTTP 400.
+
+The bearer lasts seven days. Only a SHA-256 digest is stored. Use a new profile for each independent scenario. The contact address is synthetic. Keep the bearer and checkout confirmations private.
+
+### Connect and order
+
+Configure Streamable HTTP at `http://localhost:3000/mcp` with `Authorization: Bearer <token>`. In MCP Inspector, choose Streamable HTTP, enter the endpoint and bearer, connect, then list tools. For a browser client, allow its exact origin in MCP_ALLOWED_ORIGINS and restart the server. APP_URL must match the host and port used by the client. No session cookie is required.
+
+| Tools | How to use them |
+| --- | --- |
+| search_restaurants, get_menu | Search for a dish and use its returned restaurant ID to inspect the complete menu. Check orderable and any warnings. Price is per dish. Relaxations report alternatives and preserve dietary restrictions. |
+| add_to_cart, view_cart, update_cart_item | Pass a dish ID, quantity and any explicit hard limits. Set quantity to zero to remove a line. Swapping is atomic. |
+| preview_order, place_order | Display the preview and wait for explicit approval. Send its confirmation_id to place_order. If the status is second_confirmation_required, present that new preview and get a second approval before using its new ID. |
+| track_order, cancel_order, get_order_history | Track the latest order or supply order_id. Cancel before preparation starts. History excludes cancelled orders. |
+
+The server binds every action to the verified bearer. An external assistant controls the approval dialog. The server enforces preview, version, expiry and single use. It cannot independently observe the user's reply. Both structured output and JSON text are returned. Tool errors include a stable code, message and next step.
+
+### Request limits and configuration
+
+The evaluation route allows 60 calls per minute per IP. MCP allows 600 requests per minute per IP and 180 per user, using PostgreSQL minute buckets. Local clients share one IP bucket. Set TRUST_PROXY=1 only behind a proxy that sets the client address itself. MCP_ALLOWED_ORIGINS is a comma-separated list of exact origins. Bearer authentication is still required. Logs report request ID, hashed user ID, tool, outcome and duration.
+
+### Reproduce the local checks
+
+Set TEST_DATABASE_URL in your shell to a disposable PostgreSQL 17 database with permission to create schemas. No Gemini, Neon or Vercel credentials are required.
+
+```powershell
+pnpm typecheck
+pnpm exec vitest run --exclude tests/mcp.test.ts
+pnpm build
+pnpm run test:mcp
+```
+
+The MCP runner creates a temporary schema, migrates it, starts the production build on a loopback port, then stops the server and removes that schema. It exercises raw JSON-RPC and both official SDK generations, including checkout, cancellation, isolation, invalid confirmations, allergens, injected descriptions and exact spending thresholds. The same checks run in GitHub Actions. The default unit run skips HTTP tests without a running server. These checks exercise tools directly. End-to-end LLM scores are pending.
+
+Codex implemented the MCP routes, synthetic token flow, ten tool adapters, database setup and contract tests.
 
 ## Try the API
 
@@ -48,12 +105,12 @@ $menu = Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/api/restauran
 $menu.dishes | Select-Object dish_id,name,price,orderable,blocked_reasons
 ```
 
-For persistent carts apply packages/db/cart.sql once to an empty PostgreSQL database. Pass a pg Pool to postgresCart in packages/db/cart.ts. Its add, update and view methods take a trusted user ID and server-loaded profile. Authentication and public cart routes are pending. Tests use embedded PostgreSQL and need no database credentials.
+For persistent carts apply packages/db/cart.sql once to an empty PostgreSQL database. Pass a pg Pool to postgresCart in packages/db/cart.ts. Its add, update and view methods take a trusted user ID and server-loaded profile. MCP uses the verified bearer identity. Account sign-in and public cart routes are pending. Tests use embedded PostgreSQL and need no database credentials.
 
 - Add accepts dish_id and optional quantity, replace_cart, exclude_allergens, max_total and max_eta_minutes. Repeated adds merge. Replacing the restaurant retains existing safety constraints.
 - Update sets an absolute quantity. Zero removes a line. A replacement uses replace_with_dish_id and merges into an existing destination. Emptying resets constraints. Each successful edit advances the version.
-- Cart totals use integer rupees. ETA uses the longest prep time plus one trip. Explicit price and ETA limits can only tighten on add. Default budgets and totals above ₹2,000 flag a later confirmation requirement. Checkout is pending.
-- Prices and availability come from the supplied JSON snapshot. The SQL migration covers carts and lines only. Full user and catalogue migrations remain pending.
+- Cart totals use integer rupees. ETA uses the longest prep time plus one trip. Explicit price and ETA limits can only tighten on add. Default budgets and totals above ₹2,000 flag a later confirmation requirement. The checkout service enforces the second confirmation.
+- Prices and availability come from the supplied JSON snapshot. The checkout and token schemas are included in pnpm run db:migrate. Full user and catalogue migrations remain pending.
 
 Run `pnpm test` for the policy matrix, sample feasibility, menu and transaction tests. Codex implemented this milestone and documented the search failure in docs/EVAL_LOG.md.
 
