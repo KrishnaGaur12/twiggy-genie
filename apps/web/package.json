@@ -1,0 +1,25 @@
+{
+  "name": "@twiggy/web",
+  "private": true,
+  "packageManager": "pnpm@10.32.1",
+  "scripts": {
+    "start": "next start",
+    "dev": "next dev",
+    "build": "next build && node ../../packages/db/vercel-migrate.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "next": "~16.5.3",
+    "pg": "8.16.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "4.3.6"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "22.15.30",
+    "@types/pg": "8.15.4",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0"
+  }
+}

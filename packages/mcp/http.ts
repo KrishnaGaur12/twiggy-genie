@@ -5,7 +5,8 @@ import { createServer } from './server';
 
 function originAllowed(request: Request) {
   const origin = request.headers.get('origin');
-  const app = process.env.APP_URL ?? 'http://localhost:3000';
+  const production = process.env.VERCEL_ENV === 'production' && process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  const app = process.env.APP_URL || (production ? 'https://' + production : 'http://localhost:3000');
   const configured = new URL(app);
   const permitted = [configured.origin, ...(process.env.MCP_ALLOWED_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean)];
   return request.headers.get('host') === configured.host && (!origin || permitted.includes(origin));

@@ -2,6 +2,8 @@
 
 The Next.js app exposes authenticated food ordering over MCP. The server uses PostgreSQL for isolated profiles, carts, confirmations and orders. The supplied catalogue powers menu browsing and dietary checks.
 
+See [the deployment checklist](docs/DEPLOYMENT.md) for Neon setup, Vercel import, public HTTP tests and the two manual checkout checks.
+
 ## Milestone 3 • Connect an MCP client locally
 
 Run Node 22+ with pnpm and a PostgreSQL database. In PowerShell, set DATABASE_URL in your terminal or use a private .env.local in the repo root. For a terminal variable, use the database connection string supplied by your provider and run the following:

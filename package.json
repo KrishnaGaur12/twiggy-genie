@@ -13,7 +13,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "db:migrate": "node packages/db/migrate.mjs",
-    "test:mcp": "node tests/run-mcp.mjs"
+    "test:mcp": "node tests/run-mcp.mjs",
+    "test:remote": "node tests/remote-mcp.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",
