@@ -8,6 +8,7 @@ import {
   LIVE_CITIES,
   findStateForCity
 } from '../../lib/india-locations';
+import { GlassDropdown } from '../glass-dropdown';
 
 const auth = createAuthClient();
 type Profile = { city: string; diet: string; allergens: string[]; address_line: string; budget: number | null };
@@ -254,48 +255,54 @@ export default function AccountPage() {
                   </div>
                 </form>
               </> : ready ? <form onSubmit={saveProfile}>
-                <label className="field">State / Union Territory
-                  <select
-                    value={selectedState}
-                    onChange={e => {
-                      const nextState = e.target.value;
-                      setSelectedState(nextState);
-                      setProfile({ ...profile, city: '' });
-                      setError('');
-                      setNotice('');
-                    }}
-                    required
-                  >
-                    <option value="">Select state / union territory</option>
-                    {INDIA_STATES.map(state => <option key={state} value={state}>{state}</option>)}
-                  </select>
-                </label>
-                <label className="field">City
-                  <select
-                    value={profile.city}
-                    onChange={e => {
-                      setProfile({ ...profile, city: e.target.value });
-                      setError('');
-                      setNotice('');
-                    }}
-                    disabled={!selectedState}
-                    required
-                  >
-                    <option value="">{selectedState ? 'Select city' : 'Select a state first'}</option>
-                    {availableCities.map(c => (
-                      <option key={c} value={c}>
-                        {LIVE_CITIES.has(c) ? `${c} (Live delivery)` : c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <GlassDropdown
+                  label="State / Union Territory"
+                  value={selectedState}
+                  placeholder="Select state / union territory"
+                  searchable
+                  searchPlaceholder="Search state or UT…"
+                  options={INDIA_STATES.map(state => ({ value: state, label: state }))}
+                  onChange={nextState => {
+                    setSelectedState(nextState);
+                    setProfile({ ...profile, city: '' });
+                    setError('');
+                    setNotice('');
+                  }}
+                />
+                <GlassDropdown
+                  label="City"
+                  value={profile.city}
+                  placeholder={selectedState ? 'Select city' : 'Select a state first'}
+                  disabled={!selectedState}
+                  searchable={availableCities.length > 6}
+                  searchPlaceholder="Search city…"
+                  options={availableCities.map(c => ({
+                    value: c,
+                    label: c,
+                    badge: LIVE_CITIES.has(c) ? 'Live delivery' : undefined
+                  }))}
+                  onChange={nextCity => {
+                    setProfile({ ...profile, city: nextCity });
+                    setError('');
+                    setNotice('');
+                  }}
+                />
                 {selectedState && profile.city && !isCityLive && (
                   <p className="warning" style={{ marginTop: -8, marginBottom: 14 }}>
                     We&apos;re expanding to {profile.city} soon. Live ordering is currently available in Bengaluru, Mumbai, Delhi, Hyderabad, Pune, and Chennai.
                   </p>
                 )}
                 <label className="field">Delivery address<input value={profile.address_line} onChange={e => setProfile({ ...profile, address_line: e.target.value })} required minLength={3} autoComplete="street-address" /></label>
-                <label className="field">Diet<select value={profile.diet} onChange={e => setProfile({ ...profile, diet: e.target.value })}>{diets.map(d => <option key={d} value={d}>{d === 'nonveg' ? 'Non-vegetarian' : d === 'veg' ? 'Vegetarian' : d === 'jain' ? 'Jain' : 'Eggetarian'}</option>)}</select></label>
+                <GlassDropdown
+                  label="Diet"
+                  value={profile.diet}
+                  placeholder="Select diet"
+                  options={diets.map(d => ({
+                    value: d,
+                    label: d === 'nonveg' ? 'Non-vegetarian' : d === 'veg' ? 'Vegetarian' : d === 'jain' ? 'Jain' : 'Eggetarian'
+                  }))}
+                  onChange={nextDiet => setProfile({ ...profile, diet: nextDiet })}
+                />
                 <fieldset style={{ border: 0, padding: 0, margin: '0 0 16px' }}>
                   <legend className="field" style={{ marginBottom: 8 }}>Allergens to avoid</legend>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
