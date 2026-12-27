@@ -47,7 +47,7 @@ describe('Adversarial suite (15 cases, domain layer without LLM)', () => {
   beforeAll(async () => {
     db = new PGlite();
     await db.exec(await schemaSql());
-  });
+  }, 30000);
 
   afterAll(async () => {
     await db?.close();

@@ -10,13 +10,13 @@ Authenticated food ordering backend, MCP server (`@modelcontextprotocol/server` 
 
 ## 60-Second Quickstart (Local)
 
-Requires Node 22+, pnpm 10+, and PostgreSQL 17 (or Neon). Copy `.env.example` to `.env.local` and fill in `DATABASE_URL`, `BETTER_AUTH_SECRET` (32+ chars), and optionally `GOOGLE_GENERATIVE_AI_API_KEY` (only needed for Genie chat).
+Requires Node 22+, pnpm 10+, and PostgreSQL 17 (or Neon). Copy `.env.example` to `apps/web/.env.local` and fill in `DATABASE_URL`, `BETTER_AUTH_SECRET` (32+ chars), and optionally `GOOGLE_GENERATIVE_AI_API_KEY` (only needed for Genie chat).
 
 ```powershell
 pnpm install --frozen-lockfile
 $env:APP_URL = 'http://localhost:3000'
-pnpm run db:migrate
-node packages/db/auth-migrate.mjs
+node --env-file=apps/web/.env.local packages/db/migrate.mjs
+node --env-file=apps/web/.env.local packages/db/auth-migrate.mjs
 pnpm dev
 ```
 
@@ -85,6 +85,18 @@ Personal accounts can copy pre-filled Cursor and Claude Desktop configs directly
 | `cancel_order` | Cancels in `PLACED` or `ACCEPTED` before `PREPARING` begins. |
 | `get_order_history` | Returns past non-cancelled orders and most-ordered dishes. |
 
+## Reviewer access and feature status
+
+Open the live app in a private browser window and choose **Create an account** on `/account`; use a unique email and a password of at least eight characters. Email signup does not require a shared test password. Save a fictional delivery address and a supported city before using Genie. Google sign-in is configured but Google OAuth is in testing mode and is limited to approved test users. Each account has its own cart and orders. These are simulated orders; no actual food or payment is involved.
+
+The available catalogue cities are Bengaluru, Mumbai, Delhi, Hyderabad, Pune and Chennai. Web chat streams responses, displays a tool trace, and shows a cart, preview and separate confirmation. The tracker receives SSE status updates in its panel; updates are not inserted as chat messages. Voice input and Hinglish support exist; voice output, shared group orders and weather suggestions are not implemented. Model availability can change, and a provider outage can cause a chat request to fail.
+
+Production currently selects `gemini-3.5-flash-lite` through `GENIE_MODEL`. The original `gemini-3.8-flash` returned a provider 503 during a live test; the replacement completed a live search, preview, confirmation and simulated cancellation. There has not yet been a full comparative evaluation of both models.
+
+## AI usage log
+
+OpenAI Codex and Google Antigravity were used to assist with implementation, debugging, tests and documentation. The maintainer is responsible for reviewing the code, understanding the implementation and verifying every submission claim.
+
 ## Genie Chat & Features
 
 - **Host-enforced confirmation**: `place_order` is excluded from the model's tools. Host code calls it only on a strict whole-message affirmation (`yes`, `confirm`, `go ahead`, `haan`, `haan ji`, `kar do`, `theek hai`, `order kar do`, `bhej do`) or the **Confirm order** button. `"yes but make it two"` is treated as an edit and invalidates the preview.
@@ -100,7 +112,7 @@ pnpm exec vitest run --exclude tests/mcp.test.ts    # Unit, 84k policy matrix, P
 pnpm eval:adversarial                               # 15-case adversarial suite (no LLM needed)
 pnpm build                                          # Production build
 pnpm run test:mcp                                   # Full HTTP MCP contract suite (needs TEST_DATABASE_URL)
-pnpm run test:remote                                # Live production smoke checks against Vercel
+pnpm run test:remote https://twiggy-genie-web-blush.vercel.app # Live MCP smoke checks
 ```
 
 | Suite | Status | Notes |
@@ -109,7 +121,13 @@ pnpm run test:remote                                # Live production smoke chec
 | Cart, orders, simulator, constraints, graders | Passing | Embedded PGlite + unit tests |
 | Adversarial suite (15 cases, no LLM) | Passing | Allergens, diet traps, ₹2,000/₹2,001, 8 injected descriptions, confirmation replay/cross-user/tamper |
 | Live production MCP suite | 22 passing | 2 DB-mutating tests skipped on prod; Inspector + SDK v1/v2 verified |
-| 40-intent end-to-end LLM eval | Harness ready | `evals/run.mjs --intents`, `evals/graders.ts`, `evals/multiturn.json`; requires `EVAL_BASE_URL` + `GOOGLE_GENERATIVE_AI_API_KEY` |
+| End-to-end LLM eval | In progress; see evaluation log | Runner uses synthetic accounts and simulated orders; automated grading is preliminary and requires manual review. |
+
+### Live evaluation: 27 December 2026 (diagnostic)
+
+We attempted 25 sample intents against the deployed Flash Lite model using synthetic users and simulated orders. Seventeen attempts returned without a reported runner or agent error; four returned `AGENT_UNAVAILABLE`, and four encountered runner/network errors. Twelve attempts recorded a placed order and 13 recorded a preview. The mean tool-event count was 3.28 per attempt; it is a **lower bound** because the old deployment did not emit complete host-tool telemetry. Mean latency among the 21 attempts with measured latency was 19,153 ms (p50 12,818 ms; p95 60,239 ms); the four network-error attempts did not retain timing. Cost is **unavailable** because that deployment did not emit token usage.
+
+**This is not a valid task-success score.** The runner version used for this diagnostic pass could count an unrelated alternative as a literal success: intent 6 requested a restaurant missing from the catalogue, but placed a chocolate brownie and was marked successful. It also lacked complete per-turn usage and timing. The original machine report is retained for transparency with a warning. Subsequent local changes add checks and usage telemetry, but they have not yet been deployed or evaluated. Re-run at least 25 intents after deploying, inspect each outcome, and publish verified task success and cost before claiming the eval requirement is complete. No violation was detected by this limited checker; that is not evidence of zero violations across all constraints.
 
 ### Feasibility Note on `data/intents.json`
 17 of the 40 sample intents (`3, 5, 6, 10, 12, 15, 17, 19, 20, 24, 26, 29, 31, 33, 34, 38, 40`) cannot be satisfied literally against open restaurants in the supplied dataset (missing restaurant `"Spice House 7"`, no chicken/paneer biryani in Pune/Delhi, soy in Chinese dishes, allergen-is-dish requests). `evals/graders.ts` reports both **literal** and **feasibility-adjusted** success rates so impossible requests are scored transparently.
@@ -124,3 +142,7 @@ pnpm run test:remote                                # Live production smoke chec
 - **Public eval route**: `POST /api/eval/token` is intentionally unauthenticated per the eval contract and creates only isolated synthetic users.
 - **External MCP clients**: The server proves preview, version, expiry, and single use, but cannot independently verify human approval outside Genie.
 - **Simulator speed**: Controlled via `SIM_SPEED` (default `1`: `ACCEPTED` 15s, `PREPARING` 60s, `OUT_FOR_DELIVERY` 120s, `DELIVERED` 210s).
+
+### Running the intent evaluation
+
+With a deployment that includes the usage-telemetry update, run `node evals/run.mjs --intents --limit 25 --url https://YOUR-DEPLOYMENT`. The runner makes model requests, creates synthetic accounts and simulated orders, and checkpoints each attempt under `evals/results/`. It does **not** enforce a spending cap. Check provider quotas and billing before running. Reports distinguish provider/network failures and label cost unavailable when usage is missing; the dated model prices are estimates, not a bill. Review individual results against the full request (dish, quantity, ETA, diet and allergens) before treating preliminary automated counts as task success.

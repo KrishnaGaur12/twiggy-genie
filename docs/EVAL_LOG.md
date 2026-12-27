@@ -23,3 +23,9 @@ Codex prepared the pnpm workspace, region settings, service discovery, health ch
 Added the 15-case deterministic adversarial suite (`tests/adversarial.test.ts` + `evals/adversarial.json`) running directly against embedded PostgreSQL and domain policy/order services without an LLM. The first run failed `adv-05` because the fixture lookup filtered for `"fish"` dishes only in Bengaluru; updating the fixture lookup to pick any open restaurant containing `"fish"` verified both `ALLERGEN_BLOCKED` and the unverified-allergen warning. All 15/15 adversarial checks pass.
 
 Also completed the scripted-user 40-intent runner (`evals/run.mjs --intents`), multi-turn spec (`evals/multiturn.json`), and dated cost/feasibility grader (`evals/graders.ts`). Running live LLM scores requires `EVAL_BASE_URL` and `GOOGLE_GENERATIVE_AI_API_KEY`.
+
+## Production diagnostic, 27 December 2026
+
+The first full attempt stopped after two cases because a network connection reset, before a report was written. A checkpointed retry attempted 25 cases: 17 had no reported runner or agent error, four had `AGENT_UNAVAILABLE`, and four had runner/network errors. The old scorer marked intent 6 successful despite an unrelated chocolate brownie for a request naming a missing restaurant. Its task-success and feasibility-adjusted counts are invalid and must not be presented as measured success. The production deployment did not provide model token usage, so cost is unavailable. See README for measured latency and tool-event limitations.
+
+After this run, the local runner was changed to reject missing outcomes and known unavailable literal requests, check selected explicit dish/quantity/spice/ETA requirements, checkpoint errors, and mark missing usage. The app now emits per-turn aggregate model usage and tool counts, and suppresses provider error bodies from logs. These changes need deployment and a fresh end-to-end run; the estimates use the plan's dated model prices, not actual billing.

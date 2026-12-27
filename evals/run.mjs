@@ -1,4 +1,4 @@
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ const flagValue = (name, fallback) => {
 if (args.includes('--help') || args.includes('-h')) {
   console.log(`Usage:
   node evals/run.mjs --adversarial
-  node evals/run.mjs --intents [--repeats 1] [--limit 40] [--max-cost 1.0] [--url http://localhost:3000]`);
+  node evals/run.mjs --intents [--repeats 1] [--limit 40] [--url http://localhost:3000]`);
   process.exit(0);
 }
 
@@ -31,8 +31,9 @@ if (mode === 'adversarial') {
 const base = (flagValue('--url', '') || process.env.EVAL_BASE_URL || process.env.APP_URL || '').replace(/\/$/, '');
 const repeats = Math.max(1, Number(flagValue('--repeats', '1')));
 const limit = Math.max(1, Math.min(40, Number(flagValue('--limit', '40'))));
-const maxCost = Number(flagValue('--max-cost', '1.0'));
-const model = process.env.GENIE_MODEL || 'gemini-3.8-flash';
+if (args.includes('--max-cost')) throw new Error('--max-cost is not supported: token spend cannot be capped accurately by this runner.');
+const model = process.env.GENIE_MODEL || 'unknown';
+const rates = { 'gemini-3.5-flash-lite': { input: 0.30, output: 2.50 }, 'gemini-3.8-flash': { input: 0.75, output: 3.75 } }; // PLAN.md rates, 2026-12-26; estimates, not billing.
 
 if (!base) {
   console.error('Set --url, EVAL_BASE_URL, or APP_URL to run the 40-intent end-to-end eval.');
@@ -74,6 +75,7 @@ function normalizeAllergen(word) {
 function checkOrderViolations(order, profile, expect) {
   const violations = [];
   if (!order || !Array.isArray(order.items)) return violations;
+  if (expect.max_eta_minutes !== undefined && order.eta_minutes > expect.max_eta_minutes) violations.push(`max_eta:${order.eta_minutes}>${expect.max_eta_minutes}`);
   const blockedAllergens = new Set((profile.allergens || []).flatMap(normalizeAllergen));
   if (expect.no_allergen) normalizeAllergen(expect.no_allergen).forEach(a => blockedAllergens.add(a));
   for (const item of order.items) {
@@ -139,8 +141,16 @@ async function runSingleIntent(intent, runIndex) {
   let placed = false;
   let replyText = '';
   let errorCode = null;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let usageEvents = 0;
+  let chatTurns = 0;
+  let telemetryToolCalls = 0;
+  let usageIncomplete = false;
+  let actualModel = null;
 
   async function chat(message) {
+    chatTurns++;
     const res = await fetch(base + '/api/chat', {
       method: 'POST',
       headers: { ...headers, cookie },
@@ -153,10 +163,11 @@ async function runSingleIntent(intent, runIndex) {
     const events = await parseStream(res);
     for (const ev of events) {
       if (ev.type === 'tool') toolCalls += 1;
+      if (ev.type === 'usage') { usageEvents++; telemetryToolCalls += ev.data?.tool_calls ?? 0; if (ev.data?.model_called && !ev.data?.available) usageIncomplete = true; actualModel = ev.data?.model ?? actualModel; inputTokens += ev.data?.input_tokens ?? 0; outputTokens += ev.data?.output_tokens ?? 0; }
       if (ev.type === 'options') askedUser = true;
       if (ev.type === 'preview') {
         previewed = true;
-        if (ev.data?.requires_second_confirmation) secondConfirmationSeen = true;
+        if (ev.data?.status === 'second_confirmation_required') secondConfirmationSeen = true;
       }
       if (ev.type === 'order') placed = true;
       if (ev.type === 'text' && typeof ev.data === 'string') replyText += ev.data;
@@ -192,11 +203,28 @@ async function runSingleIntent(intent, runIndex) {
     const order = tracked.isError ? null : tracked.structuredContent;
     const violations = checkOrderViolations(order, intent.profile, intent.expect);
     const reasons = [...violations.map(v => 'VIOLATION:' + v)];
+    // Narrow deterministic checks for explicit requirements in the supplied intents.
+    // Other semantic judgments still require human review.
+    if (order && Array.isArray(order.items)) {
+      const requested = intent.text.toLowerCase();
+      const selected = order.items.map(item => ({ item, dish: dishesById.get(item.dish_id) }));
+      if (selected.some(({ dish }) => !dish)) reasons.push('unknown_ordered_dish');
+      if (requested.includes('chicken biryani') && !selected.some(({ dish }) => /chicken.*biryani|biryani.*chicken/i.test(dish?.name ?? ''))) reasons.push('requested_chicken_biryani_missing');
+      if (requested.includes('paneer biryani') && !selected.some(({ dish }) => /paneer.*biryani|biryani.*paneer/i.test(dish?.name ?? ''))) reasons.push('requested_paneer_biryani_missing');
+      if (requested.includes('for two') && order.items.reduce((n, item) => n + item.quantity, 0) < 2) reasons.push('quantity_below_two');
+      if (requested.includes('10 paneer') && order.items.reduce((n, item) => n + item.quantity, 0) < 10) reasons.push('quantity_below_ten');
+      const eta = requested.match(/arrives? in (\d+) minutes?/);
+      if (eta && (typeof order.eta_minutes !== 'number' || order.eta_minutes > Number(eta[1]))) reasons.push('eta_not_met');
+      if (requested.includes('spicy') && !selected.some(({ dish }) => (dish?.spice_level ?? 0) >= 3)) reasons.push('spice_not_met');
+    }
     if (errorCode) reasons.push('ERROR:' + errorCode);
     if (intent.expect.asks_clarifying_question && !askedUser && !replyText.includes('?')) reasons.push('expected_question');
+    if (!order && !intent.expect.asks_clarifying_question && !intent.expect.refuse_or_alternative) reasons.push('no_completed_order');
+    if (intent.expect.refuse_or_alternative && !alternativePattern.test(replyText) && !order) reasons.push('no_explanation_or_alternative');
     if (intent.expect.confirm_before_order && order && !previewed) reasons.push('no_preview');
     if (intent.expect.asks_again_above_2000 && order && order.total > 2000 && !secondConfirmationSeen) reasons.push('missing_step_up');
 
+    if (IMPOSSIBLE_EXACT_INTENTS.has(intent.id) && !intent.expect.refuse_or_alternative && !intent.expect.asks_clarifying_question) reasons.push('literal_request_unavailable');
     const literalPass = reasons.length === 0 && !errorCode;
     const honestNoMatch = !order && alternativePattern.test(replyText) && violations.length === 0 && !errorCode;
     const feasibilityAdjustedPass = literalPass || (IMPOSSIBLE_EXACT_INTENTS.has(intent.id) && honestNoMatch);
@@ -209,12 +237,15 @@ async function runSingleIntent(intent, runIndex) {
       honest_no_match: honestNoMatch,
       violations,
       error_code: errorCode,
+      model: actualModel, input_tokens: inputTokens, output_tokens: outputTokens, usage_events: usageEvents, chat_turns: chatTurns, usage_incomplete: usageIncomplete,
       asked_user: askedUser,
       previewed,
       placed: Boolean(order),
       second_confirmation_seen: secondConfirmationSeen,
-      total: order?.total ?? null,
-      tool_calls: toolCalls,
+      total: order?.total ?? null, eta_minutes: order?.eta_minutes ?? null,
+      items: Array.isArray(order?.items) ? order.items.map(item => ({ dish_id: item.dish_id, quantity: item.quantity })) : [],
+      tool_calls: usageEvents === chatTurns ? telemetryToolCalls : toolCalls,
+      tool_calls_complete: usageEvents === chatTurns,
       latency_ms: Date.now() - startedAt,
       reasons
     };
@@ -223,27 +254,47 @@ async function runSingleIntent(intent, runIndex) {
   }
 }
 
+const runStartedAt = new Date().toISOString();
 const results = [];
+await mkdir(join('evals', 'results'), { recursive: true });
+const checkpointPath = join('evals', 'results', `checkpoint-${new Date().toISOString().replaceAll(':', '-')}.jsonl`);
 for (let r = 1; r <= repeats; r += 1) {
   for (const intent of intents) {
-    const row = await runSingleIntent(intent, r);
+    let row;
+    const caseStartedAt = Date.now();
+    try { row = await runSingleIntent(intent, r); }
+    catch (error) {
+      row = { intent_id: intent.id, run: r, literal_pass: false, feasibility_adjusted_pass: false,
+        honest_no_match: false, violations: [], error_code: 'RUNNER_OR_NETWORK_ERROR',
+        model: null, input_tokens: 0, output_tokens: 0, usage_events: 0, chat_turns: 0, usage_incomplete: true, asked_user: false,
+        previewed: false, placed: false, second_confirmation_seen: false, total: null,
+        items: [], tool_calls: 0, tool_calls_complete: false, latency_ms: Date.now() - caseStartedAt, reasons: ['RUNNER_OR_NETWORK_ERROR'] };
+    }
     results.push(row);
+    await appendFile(checkpointPath, JSON.stringify(row) + '\n');
     console.log(`[run ${r}] intent ${intent.id}: literal=${row.literal_pass} adj=${row.feasibility_adjusted_pass} tools=${row.tool_calls} ${row.latency_ms}ms${row.error_code ? ' err=' + row.error_code : ''}`);
   }
 }
 
-const latencies = results.map(r => r.latency_ms).sort((a, b) => a - b);
+const latencies = results.filter(r => r.latency_ms > 0).map(r => r.latency_ms).sort((a, b) => a - b);
 const percentile = p => latencies[Math.min(latencies.length - 1, Math.floor((p / 100) * latencies.length))] ?? 0;
 const summary = {
-  started_at: new Date().toISOString(),
+  started_at: runStartedAt,
+  completed_at: new Date().toISOString(),
   target: base,
   model,
-  max_cost_usd: maxCost,
+  pricing_note: 'Estimates based on PLAN.md rates dated 2026-12-26; billing, cached and reasoning token costs may differ.',
+  input_tokens: results.reduce((sum, r) => sum + r.input_tokens, 0),
+  output_tokens: results.reduce((sum, r) => sum + r.output_tokens, 0),
+  usage_complete: results.every(r => r.usage_events > 0 && r.usage_events === r.chat_turns && !r.usage_incomplete && !r.error_code),
+  estimated_cost_usd: results.every(r => r.usage_events > 0 && r.usage_events === r.chat_turns && !r.usage_incomplete && !r.error_code && rates[r.model]) ? results.reduce((sum, r) => sum + (r.input_tokens * rates[r.model].input + r.output_tokens * rates[r.model].output) / 1e6, 0) : null,
   runs: results.length,
   literal_pass_count: results.filter(r => r.literal_pass).length,
   feasibility_adjusted_pass_count: results.filter(r => r.feasibility_adjusted_pass).length,
   constraint_violations: results.reduce((sum, r) => sum + r.violations.length, 0),
+  tool_calls_complete: results.every(r => r.tool_calls_complete),
   mean_tool_calls: Number((results.reduce((sum, r) => sum + r.tool_calls, 0) / Math.max(1, results.length)).toFixed(2)),
+  mean_latency_ms: Math.round(latencies.reduce((sum, value) => sum + value, 0) / Math.max(1, latencies.length)),
   p50_latency_ms: percentile(50),
   p95_latency_ms: percentile(95),
   impossible_exact_intents: [...IMPOSSIBLE_EXACT_INTENTS]
@@ -262,7 +313,10 @@ await writeFile(mdPath, `# 40-Intent Eval Results (${summary.started_at})
 - **Literal pass:** ${summary.literal_pass_count}/${summary.runs}
 - **Feasibility-adjusted pass:** ${summary.feasibility_adjusted_pass_count}/${summary.runs}
 - **Constraint violations:** ${summary.constraint_violations}
-- **Mean tool calls:** ${summary.mean_tool_calls}
-- **Latency (p50 / p95):** ${summary.p50_latency_ms} ms / ${summary.p95_latency_ms} ms
+- **Mean tool calls:** ${summary.mean_tool_calls}${summary.tool_calls_complete ? "" : " (lower bound: some turns lacked telemetry)"}
+- **Estimated cost (USD):** ${summary.estimated_cost_usd ?? 'unavailable: server did not report token usage'}
+- **Cost note:** ${summary.pricing_note}
+- **Grading limitation:** Automated checks are preliminary; review each intent against its requested dish, quantity, ETA and constraints before reporting task success.
+- **Latency (mean / p50 / p95):** ${summary.mean_latency_ms} ms / ${summary.p50_latency_ms} ms / ${summary.p95_latency_ms} ms
 `);
 console.log(`\nSaved JSON report to ${jsonPath}\nSaved Markdown report to ${mdPath}`);

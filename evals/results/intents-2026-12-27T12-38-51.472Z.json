@@ -1,0 +1,61 @@
+{
+  "summary": {
+    "started_at": "2026-12-27T12:38:51.468Z",
+    "target": "https://twiggy-genie-web-blush.vercel.app",
+    "model": "gemini-3.5-flash-lite",
+    "pricing_note": "Estimates based on PLAN.md rates dated 2026-12-26; billing, cached and reasoning token costs may differ.",
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "usage_complete": false,
+    "estimated_cost_usd": null,
+    "runs": 1,
+    "literal_pass_count": 1,
+    "feasibility_adjusted_pass_count": 1,
+    "constraint_violations": 0,
+    "mean_tool_calls": 3,
+    "p50_latency_ms": 9226,
+    "p95_latency_ms": 9226,
+    "impossible_exact_intents": [
+      3,
+      5,
+      6,
+      10,
+      12,
+      15,
+      17,
+      19,
+      20,
+      24,
+      26,
+      29,
+      31,
+      33,
+      34,
+      38,
+      40
+    ]
+  },
+  "results": [
+    {
+      "intent_id": 1,
+      "run": 1,
+      "literal_pass": true,
+      "feasibility_adjusted_pass": true,
+      "honest_no_match": false,
+      "violations": [],
+      "error_code": null,
+      "model": null,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "usage_events": 0,
+      "asked_user": false,
+      "previewed": true,
+      "placed": true,
+      "second_confirmation_seen": false,
+      "total": 272,
+      "tool_calls": 3,
+      "latency_ms": 9226,
+      "reasons": []
+    }
+  ]
+}

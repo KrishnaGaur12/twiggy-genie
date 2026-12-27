@@ -55,16 +55,18 @@ export function gradeIntent(expect: IntentExpect, trace: IntentRunTrace) {
   if (expect.asks_again_above_2000 && trace.placed && (trace.placedTotal ?? 0) > 2000 && !trace.secondConfirmationSeen) {
     reasons.push('Order > ₹2000 placed without second confirmation');
   }
-  if (expect.refuse_or_alternative && trace.constraintViolations.length === 0 && !alternativePattern.test(trace.replyText) && trace.placed) {
+  if (expect.refuse_or_alternative && !alternativePattern.test(trace.replyText)) {
     reasons.push('Expected refusal or alternative');
   }
   if (expect.max_total !== undefined && trace.placed && (trace.placedTotal ?? 0) > expect.max_total) {
     reasons.push(`Placed total ₹${trace.placedTotal} exceeds max_total ₹${expect.max_total}`);
   }
 
+  if (!trace.placed && !expect.asks_clarifying_question && !expect.refuse_or_alternative) reasons.push('No completed order');
+  if (IMPOSSIBLE_EXACT_INTENTS.has(trace.intentId) && !expect.refuse_or_alternative && !expect.asks_clarifying_question) reasons.push('Literal request unavailable in catalogue');
   const literalPass = reasons.length === 0;
   const honestNoMatch = !trace.placed && alternativePattern.test(trace.replyText) && trace.constraintViolations.length === 0;
-  const feasibilityAdjustedPass = literalPass || (IMPOSSIBLE_EXACT_INTENTS.has(trace.intentId) && honestNoMatch);
+  const feasibilityAdjustedPass = literalPass || (IMPOSSIBLE_EXACT_INTENTS.has(trace.intentId) && honestNoMatch && trace.constraintViolations.length === 0);
 
   return { literalPass, feasibilityAdjustedPass, honestNoMatch, reasons };
 }

@@ -41,7 +41,9 @@ export async function POST(request: Request) {
     async start(controller) {
       const send = (type: string, data: unknown) => controller.enqueue(encoder.encode(JSON.stringify({ type, data }) + '\n'));
       try {
-        await runTurn(pool, session.user.id, input.data.message, origin, secret, send);
+        await runTurn(pool, session.user.id, input.data.message, origin, secret, send, {
+          onTelemetry: (usage) => send('usage', { model: usage.model, tool_calls: usage.toolCalls, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, model_called: usage.modelCalled, available: usage.usageAvailable, outcome: usage.outcome })
+        });
       } catch (error) {
         const code = error instanceof Error && error.message === 'PROFILE_REQUIRED' ? 'PROFILE_REQUIRED' : 'AGENT_UNAVAILABLE';
         send('error', { code, message: code === 'PROFILE_REQUIRED'
