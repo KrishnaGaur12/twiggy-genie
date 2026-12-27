@@ -73,8 +73,13 @@ export default function GeniePage() {
   const voiceReplies = useRef(false);
   const [weatherSuggestion, setWeatherSuggestion] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [genieOpen, setGenieOpen] = useState(false);
+  const [genieQuery, setGenieQuery] = useState('');
+  const [composerPulse, setComposerPulse] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLInputElement>(null);
+  const genieWrapRef = useRef<HTMLDivElement>(null);
+  const genieInputRef = useRef<HTMLInputElement>(null);
   const cartRef = useRef<HTMLElement>(null);
   const trackerRef = useRef<HTMLElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -92,6 +97,35 @@ export default function GeniePage() {
   const switchTheme = (next: 'dark' | 'light') => {
     setTheme(next);
     window.localStorage.setItem('twiggy-glass-theme', next);
+  };
+
+  useEffect(() => {
+    if (!genieOpen) return;
+    const id = window.setTimeout(() => genieInputRef.current?.focus(), 40);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setGenieOpen(false);
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (genieWrapRef.current && !genieWrapRef.current.contains(event.target as Node)) {
+        setGenieOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', onMouseDown);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [genieOpen]);
+
+  const focusComposer = () => {
+    composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    window.setTimeout(() => {
+      composerRef.current?.focus();
+      setComposerPulse(true);
+      window.setTimeout(() => setComposerPulse(false), 1100);
+    }, 180);
   };
 
   const refreshCart = useCallback(async () => {
@@ -338,10 +372,77 @@ export default function GeniePage() {
           </div>
         </div>
 
-        <button type="button" className="orb-pill" onClick={() => composerRef.current?.focus()}>
-          <span className="genie-orb" aria-hidden="true" />
-          <span>{busy ? 'Genie is searching safe menus…' : 'Ask Genie for something delicious…'}</span>
-        </button>
+        <div className="genie-anchor" ref={genieWrapRef}>
+          <button
+            type="button"
+            className={'orb-pill' + (genieOpen ? ' is-open' : '')}
+            aria-expanded={genieOpen}
+            aria-haspopup="dialog"
+            onClick={() => setGenieOpen(open => !open)}
+          >
+            <span className="genie-orb" aria-hidden="true" />
+            <span>{busy ? 'Genie is searching safe menus…' : 'Ask Genie for something delicious…'}</span>
+          </button>
+
+          {genieOpen && (
+            <div className="genie-popover glass-surface" role="dialog" aria-label="Quick ask Genie">
+              {!session.data?.user ? (
+                <div className="genie-pop-body">
+                  <strong>Sign in to ask Genie</strong>
+                  <p>Save your diet, allergens, and address once so Genie verifies every dish safely.</p>
+                  <a href="/account" className="primary" onClick={() => setGenieOpen(false)}>Sign in or Continue with Google</a>
+                </div>
+              ) : !hasProfile ? (
+                <div className="genie-pop-body">
+                  <strong>Finish setting up your profile</strong>
+                  <p>Select your state, city, diet, and allergens to unlock live menu search and ordering.</p>
+                  <a href="/account" className="primary" onClick={() => setGenieOpen(false)}>Open Preferences</a>
+                </div>
+              ) : (
+                <div className="genie-pop-body">
+                  <form
+                    className="genie-pop-form"
+                    onSubmit={e => {
+                      e.preventDefault();
+                      const q = genieQuery.trim();
+                      if (!q || busy) return;
+                      setGenieQuery('');
+                      setGenieOpen(false);
+                      focusComposer();
+                      void send(q);
+                    }}
+                  >
+                    <input
+                      ref={genieInputRef}
+                      value={genieQuery}
+                      onChange={e => setGenieQuery(e.target.value)}
+                      placeholder="Try: spicy veg under ₹300, no peanuts…"
+                      maxLength={2000}
+                    />
+                    <button type="submit" className="primary" disabled={!genieQuery.trim() || busy}>Ask</button>
+                  </form>
+                  <div className="genie-pop-chips">
+                    {(weatherSuggestion ? [weatherSuggestion, ...suggestions.slice(1)] : suggestions).map(s => (
+                      <button
+                        key={s}
+                        type="button"
+                        className="filter-pill"
+                        disabled={busy}
+                        onClick={() => {
+                          setGenieOpen(false);
+                          focusComposer();
+                          void send(s);
+                        }}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="topbar-controls">
           <div className="mode-switch" role="group" aria-label="Glass appearance">
@@ -462,12 +563,12 @@ export default function GeniePage() {
                 <div ref={end} />
               </div>
 
-              <div className="composer">
+              <div className={'composer' + (composerPulse ? ' composer-pulse' : '')}>
                 <form onSubmit={submit}>
                   <span className="genie-orb" aria-hidden="true" style={{ width: 22, height: 22 }} />
                   <input ref={composerRef} value={input} onChange={e => setInput(e.target.value)} placeholder="Ask Genie: spicy veg under ₹300, no peanuts…" aria-label="Your message" disabled={!hasProfile || busy} maxLength={2000} />
                   {voiceSupported && <button type="button" className={'mic-btn' + (listening ? ' listening' : '')} onClick={toggleVoice} disabled={!hasProfile || busy} aria-label={listening ? 'Stop voice input' : 'Start voice input'}>{listening ? 'Stop' : 'Mic'}</button>}
-                  {speechSupported && <button type="button" className="mic-btn" aria-label={speakingEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} aria-pressed={speakingEnabled} onClick={() => { const enabled = !speakingEnabled; voiceReplies.current = enabled; setSpeakingEnabled(enabled); if (!enabled) window.speechSynthesis.cancel(); else { const latest = messages.filter(m => m.role === 'assistant' && m.content).at(-1); if (latest) speakReply(latest.content); } }}>{speakingEnabled ? 'Voice on' : 'Voice off'}</button>}
+                  {speechSupported && <button type="button" className={'mic-btn voice-toggle ' + (speakingEnabled ? 'voice-on' : 'voice-off')} aria-label={speakingEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} aria-pressed={speakingEnabled} onClick={() => { const enabled = !speakingEnabled; voiceReplies.current = enabled; setSpeakingEnabled(enabled); if (!enabled) window.speechSynthesis.cancel(); else { const latest = messages.filter(m => m.role === 'assistant' && m.content).at(-1); if (latest) speakReply(latest.content); } }}>{speakingEnabled ? '● Voice on' : 'Voice off'}</button>}
                   <button className="primary" disabled={!input.trim() || !hasProfile || busy}>Send</button>
                 </form>
                 <p className="hint">Orders only place after your explicit whole-message confirmation.</p>

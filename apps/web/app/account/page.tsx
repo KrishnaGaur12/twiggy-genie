@@ -2,13 +2,18 @@
 
 import { FormEvent, useEffect, useState } from 'react';
 import { createAuthClient } from 'better-auth/react';
+import {
+  INDIA_CITIES_BY_STATE,
+  INDIA_STATES,
+  LIVE_CITIES,
+  findStateForCity
+} from '../../lib/india-locations';
 
 const auth = createAuthClient();
 type Profile = { city: string; diet: string; allergens: string[]; address_line: string; budget: number | null };
 type HistoryOrder = { order_id: string; restaurant_name: string; placed_at: string; total: number; items: { dish_id: string; name: string; quantity: number; unit_price: number }[] };
 type FavDish = { dish_id: string; name: string; quantity: number };
 
-const cities = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Pune', 'Chennai'];
 const diets = ['veg', 'jain', 'eggetarian', 'nonveg'];
 const allergyOptions = ['peanut', 'tree_nut', 'dairy', 'gluten', 'soy', 'egg', 'shellfish'];
 
@@ -30,8 +35,9 @@ export default function AccountPage() {
   const [notice, setNotice] = useState('');
   const [otherAllergens, setOtherAllergens] = useState('');
   const [profile, setProfile] = useState<Profile>({
-    city: 'Bengaluru', diet: 'veg', allergens: [], address_line: '', budget: null
+    city: '', diet: 'veg', allergens: [], address_line: '', budget: null
   });
+  const [selectedState, setSelectedState] = useState('');
   const [ready, setReady] = useState(false);
   const [hasProfile, setHasProfile] = useState(false);
   const [issuedToken, setIssuedToken] = useState<{ token: string; expires_at: string } | null>(null);
@@ -66,6 +72,7 @@ export default function AccountPage() {
       if (body.profile) {
         setHasProfile(true);
         setProfile(body.profile);
+        setSelectedState(findStateForCity(body.profile.city));
         setOtherAllergens(body.profile.allergens.filter((item: string) => !allergyOptions.includes(item)).join(', '));
       }
       if (histRes && histRes.ok) setHistory(await histRes.json());
@@ -95,10 +102,25 @@ export default function AccountPage() {
     }
   }
 
+  const availableCities = selectedState ? (INDIA_CITIES_BY_STATE[selectedState] ?? []) : [];
+  const isCityLive = Boolean(profile.city && LIVE_CITIES.has(profile.city));
+
   async function saveProfile(event: FormEvent) {
     event.preventDefault();
     setError('');
     setNotice('');
+    if (!selectedState) {
+      setError('Please select your state or union territory first.');
+      return;
+    }
+    if (!profile.city) {
+      setError('Please select your city.');
+      return;
+    }
+    if (!isCityLive) {
+      setError('Live restaurant ordering currently supports Bengaluru, Mumbai, Delhi, Hyderabad, Pune, and Chennai.');
+      return;
+    }
     try {
       const response = await fetch('/api/profile', {
         method: 'PUT',
@@ -232,7 +254,46 @@ export default function AccountPage() {
                   </div>
                 </form>
               </> : ready ? <form onSubmit={saveProfile}>
-                <label className="field">City<select value={profile.city} onChange={e => setProfile({ ...profile, city: e.target.value })}>{cities.map(c => <option key={c}>{c}</option>)}</select></label>
+                <label className="field">State / Union Territory
+                  <select
+                    value={selectedState}
+                    onChange={e => {
+                      const nextState = e.target.value;
+                      setSelectedState(nextState);
+                      setProfile({ ...profile, city: '' });
+                      setError('');
+                      setNotice('');
+                    }}
+                    required
+                  >
+                    <option value="">Select state / union territory</option>
+                    {INDIA_STATES.map(state => <option key={state} value={state}>{state}</option>)}
+                  </select>
+                </label>
+                <label className="field">City
+                  <select
+                    value={profile.city}
+                    onChange={e => {
+                      setProfile({ ...profile, city: e.target.value });
+                      setError('');
+                      setNotice('');
+                    }}
+                    disabled={!selectedState}
+                    required
+                  >
+                    <option value="">{selectedState ? 'Select city' : 'Select a state first'}</option>
+                    {availableCities.map(c => (
+                      <option key={c} value={c}>
+                        {LIVE_CITIES.has(c) ? `${c} (Live delivery)` : c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {selectedState && profile.city && !isCityLive && (
+                  <p className="warning" style={{ marginTop: -8, marginBottom: 14 }}>
+                    We&apos;re expanding to {profile.city} soon. Live ordering is currently available in Bengaluru, Mumbai, Delhi, Hyderabad, Pune, and Chennai.
+                  </p>
+                )}
                 <label className="field">Delivery address<input value={profile.address_line} onChange={e => setProfile({ ...profile, address_line: e.target.value })} required minLength={3} autoComplete="street-address" /></label>
                 <label className="field">Diet<select value={profile.diet} onChange={e => setProfile({ ...profile, diet: e.target.value })}>{diets.map(d => <option key={d} value={d}>{d === 'nonveg' ? 'Non-vegetarian' : d === 'veg' ? 'Vegetarian' : d === 'jain' ? 'Jain' : 'Eggetarian'}</option>)}</select></label>
                 <fieldset style={{ border: 0, padding: 0, margin: '0 0 16px' }}>
@@ -249,7 +310,7 @@ export default function AccountPage() {
                 </fieldset>
                 <label className="field">Other allergens (comma-separated)<input value={otherAllergens} onChange={e => setOtherAllergens(e.target.value)} placeholder="e.g. sesame, fish" /></label>
                 <label className="field">Default budget in ₹ (optional soft limit)<input type="number" min={0} value={profile.budget ?? ''} onChange={e => setProfile({ ...profile, budget: e.target.value === '' ? null : Number(e.target.value) })} /></label>
-                <button className="primary">Save Preferences</button>
+                <button className="primary" disabled={!selectedState || !profile.city || !isCityLive}>Save Preferences</button>
               </form> : <p className="empty">Loading your preferences…</p>}
             </section>
 
