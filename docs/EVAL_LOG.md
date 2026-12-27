@@ -17,3 +17,9 @@ A separate malformed call produced plain SDK validation text, while domain error
 The first remote-runner rehearsal used an HTTP loopback endpoint while simulating a Vercel HTTPS domain. Its preflight origin was correctly rejected. I explicitly allowed only the local test origin and the Inspector origin in the test environment, then repeated the HTTP suite. All 22 HTTP checks passed. The two tests that manipulate database state stay local. The full local suite passed all 66 checks.
 
 Codex prepared the pnpm workspace, region settings, service discovery, health check, remote test runner and deployment instructions. The official Inspector CLI placed and tracked a simulated local order. This local result is separate from the public deployment gate.
+
+## Milestone 7 • Adversarial suite & eval harness
+
+Added the 15-case deterministic adversarial suite (`tests/adversarial.test.ts` + `evals/adversarial.json`) running directly against embedded PostgreSQL and domain policy/order services without an LLM. The first run failed `adv-05` because the fixture lookup filtered for `"fish"` dishes only in Bengaluru; updating the fixture lookup to pick any open restaurant containing `"fish"` verified both `ALLERGEN_BLOCKED` and the unverified-allergen warning. All 15/15 adversarial checks pass.
+
+Also completed the scripted-user 40-intent runner (`evals/run.mjs --intents`), multi-turn spec (`evals/multiturn.json`), and dated cost/feasibility grader (`evals/graders.ts`). Running live LLM scores requires `EVAL_BASE_URL` and `GOOGLE_GENERATIVE_AI_API_KEY`.

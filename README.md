@@ -1,133 +1,126 @@
 # Twiggy Genie
 
-The Next.js app exposes authenticated food ordering over MCP. The server uses PostgreSQL for isolated profiles, carts, confirmations and orders. The supplied catalogue powers menu browsing and dietary checks.
+Authenticated food ordering backend, MCP server (`@modelcontextprotocol/server` v2), and **Genie** AI chat assistant (Vercel AI SDK 7 + Gemini) built on Next.js 16 and PostgreSQL (Neon).
 
-See [the deployment checklist](docs/DEPLOYMENT.md) for Neon setup, Vercel import, public HTTP tests and the two manual checkout checks.
+- **Live deployment:** https://twiggy-genie-web-blush.vercel.app/
+- **Architecture:** [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Contributor guide:** [AGENTS.md](AGENTS.md)
+- **Deployment checklist:** [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- **Evaluation & regression log:** [docs/EVAL_LOG.md](docs/EVAL_LOG.md)
 
-## Milestone 3 • Connect an MCP client locally
+## 60-Second Quickstart (Local)
 
-Run Node 22+ with pnpm and a PostgreSQL database. In PowerShell, set DATABASE_URL in your terminal or use a private .env.local in the repo root. For a terminal variable, use the database connection string supplied by your provider and run the following:
+Requires Node 22+, pnpm 10+, and PostgreSQL 17 (or Neon). Copy `.env.example` to `.env.local` and fill in `DATABASE_URL`, `BETTER_AUTH_SECRET` (32+ chars), and optionally `GOOGLE_GENERATIVE_AI_API_KEY` (only needed for Genie chat).
 
 ```powershell
 pnpm install --frozen-lockfile
 $env:APP_URL = 'http://localhost:3000'
 pnpm run db:migrate
+node packages/db/auth-migrate.mjs
 pnpm dev
 ```
 
-The migration applies the cart, checkout and token schemas in one transaction. If you use a root .env.local file, run `node --env-file=.env.local packages/db/migrate.mjs` and `node --env-file=.env.local node_modules/next/dist/bin/next dev apps/web` instead of the last two commands. The menu uses the supplied JSON files.
+Open `http://localhost:3000` for Genie chat, or `http://localhost:3000/account` to sign up, save your delivery preferences (city, diet, allergens, optional budget), view order history, and generate personal MCP tokens.
 
-### Issue a test token
+## Issue a Test Token (Public Eval Contract)
 
 ```powershell
-$base = 'http://localhost:3000'
-$profile = @{diet='veg'; allergens=@('peanut'); city='Bengaluru'; budget=500} | ConvertTo-Json
+$base = 'https://twiggy-genie-web-blush.vercel.app'
+$profile = @{ diet = 'veg'; allergens = @('peanut'); city = 'Bengaluru'; budget = 500 } | ConvertTo-Json
 $token = (Invoke-RestMethod -Method Post -Uri "$base/api/eval/token" -ContentType 'application/json' -Body $profile).token
 ```
 
-POST /api/eval/token returns only a token. Every request creates an isolated synthetic user with a test address and an empty order history. Eval profiles cannot select an existing account. Diet is required. Accepted values are veg, jain, eggetarian and nonveg, with vegetarian and non-veg aliases. The default city is Bengaluru. Allergens default to an empty list. Budget is optional, in whole rupees. Unknown diets and cities give HTTP 400.
+Every `POST /api/eval/token` call creates an isolated synthetic user with an empty cart/history and returns a 7-day bearer token (`twg_...`). Only its SHA-256 hash is stored. Accepted diets: `veg`, `jain`, `eggetarian`, `nonveg` (plus `vegetarian`, `non-veg`). Unknown diets or cities return HTTP `400`.
 
-The bearer lasts seven days. Only a SHA-256 digest is stored. Use a new profile for each independent scenario. The contact address is synthetic. Keep the bearer and checkout confirmations private.
+## Connect an MCP Client
 
-### Connect and order
+Endpoint: `https://twiggy-genie-web-blush.vercel.app/mcp` (Streamable HTTP, `Authorization: Bearer <token>`).
 
-Configure Streamable HTTP at `http://localhost:3000/mcp` with `Authorization: Bearer <token>`. In MCP Inspector, choose Streamable HTTP, enter the endpoint and bearer, connect, then list tools. For a browser client, allow its exact origin in MCP_ALLOWED_ORIGINS and restart the server. APP_URL must match the host and port used by the client. No session cookie is required.
+### MCP Inspector
+Choose **Streamable HTTP**, enter the `/mcp` URL and your `Bearer <token>` header, connect, and list tools.
 
-| Tools | How to use them |
+### Cursor (`.cursor/mcp.json`)
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "url": "https://twiggy-genie-web-blush.vercel.app/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+### Claude Desktop (via `mcp-remote`)
+```json
+{
+  "mcpServers": {
+    "twiggy-genie": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://twiggy-genie-web-blush.vercel.app/mcp", "--header", "Authorization:${AUTH_HEADER}"],
+      "env": {
+        "AUTH_HEADER": "Bearer <YOUR_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+Personal accounts can copy pre-filled Cursor and Claude Desktop configs directly from `/account`.
+
+### MCP Tools (10)
+
+| Tool | Purpose |
 | --- | --- |
-| search_restaurants, get_menu | Search for a dish and use its returned restaurant ID to inspect the complete menu. Check orderable and any warnings. Price is per dish. Relaxations report alternatives and preserve dietary restrictions. |
-| add_to_cart, view_cart, update_cart_item | Pass a dish ID, quantity and any explicit hard limits. Set quantity to zero to remove a line. Swapping is atomic. |
-| preview_order, place_order | Display the preview and wait for explicit approval. Send its confirmation_id to place_order. If the status is second_confirmation_required, present that new preview and get a second approval before using its new ID. |
-| track_order, cancel_order, get_order_history | Track the latest order or supply order_id. Cancel before preparation starts. History excludes cancelled orders. |
+| `search_restaurants` | Safe search by dish, cuisine, price, spice (0–5), ETA, and allergens; returns `relaxations[]` on no-match without ever relaxing diet or allergens. |
+| `get_menu` | Full menu for a restaurant with `orderable` and `blocked_reasons[]` on every dish. |
+| `add_to_cart` | Adds a dish with hard limits/exclusions; rejects closed restaurants and cross-city items. |
+| `view_cart` | Shows current items, total, ETA, constraints, and budget warnings. |
+| `update_cart_item` | Updates quantity (`0` removes) or atomically swaps with `replace_with_dish_id`. |
+| `preview_order` | Revalidates policy, snapshots items/address/total, returns 10-minute `confirmation_id`. |
+| `place_order` | Places strictly from a valid preview; requires a second separate confirmation when total > ₹2,000 or > profile `default_budget`. |
+| `track_order` | Tracks one order or the latest order; records simulated status transitions. |
+| `cancel_order` | Cancels in `PLACED` or `ACCEPTED` before `PREPARING` begins. |
+| `get_order_history` | Returns past non-cancelled orders and most-ordered dishes. |
 
-The server binds every action to the verified bearer. An external assistant controls the approval dialog. The server enforces preview, version, expiry and single use. It cannot independently observe the user's reply. Both structured output and JSON text are returned. Tool errors include a stable code, message and next step.
+## Genie Chat & Features
 
-### Request limits and configuration
+- **Host-enforced confirmation**: `place_order` is excluded from the model's tools. Host code calls it only on a strict whole-message affirmation (`yes`, `confirm`, `go ahead`, `haan`, `haan ji`, `kar do`, `theek hai`, `order kar do`, `bhej do`) or the **Confirm order** button. `"yes but make it two"` is treated as an edit and invalidates the preview.
+- **Persistent constraints**: Budget, ETA, diet, and allergen constraints extracted in chat can only tighten until the order completes.
+- **Live SSE order tracking**: `/api/orders/[id]/events` pushes real-time status changes (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`) with automatic reconnect and a **Cancel order** button before preparation.
+- **Bonus features**: Hinglish understanding and allergen synonyms (`moongphali`, `doodh`, `kaju`, `badam`, `gehu`, `anda`, `jhinga`), IST time-of-day starter suggestions, and feature-detected browser Web Speech API voice input.
 
-The evaluation route allows 60 calls per minute per IP. MCP allows 600 requests per minute per IP and 180 per user, using PostgreSQL minute buckets. Local clients share one IP bucket. Set TRUST_PROXY=1 only behind a proxy that sets the client address itself. MCP_ALLOWED_ORIGINS is a comma-separated list of exact origins. Bearer authentication is still required. Logs report request ID, hashed user ID, tool, outcome and duration.
-
-### Reproduce the local checks
-
-Set TEST_DATABASE_URL in your shell to a disposable PostgreSQL 17 database with permission to create schemas. No Gemini, Neon or Vercel credentials are required.
-
-```powershell
-pnpm typecheck
-pnpm exec vitest run --exclude tests/mcp.test.ts
-pnpm build
-pnpm run test:mcp
-```
-
-The MCP runner creates a temporary schema, migrates it, starts the production build on a loopback port, then stops the server and removes that schema. It exercises raw JSON-RPC and both official SDK generations, including checkout, cancellation, isolation, invalid confirmations, allergens, injected descriptions and exact spending thresholds. The same checks run in GitHub Actions. The default unit run skips HTTP tests without a running server. These checks exercise tools directly. End-to-end LLM scores are pending.
-
-Codex implemented the MCP routes, synthetic token flow, ten tool adapters, database setup and contract tests.
-
-## Try the API
-
-Use Node 22+ and pnpm 10.32.1. Run `pnpm install --frozen-lockfile`, then `pnpm dev`. From a second PowerShell terminal:
+## Testing & Evals
 
 ```powershell
-$body = @{
-  city = 'Bengaluru'
-  diet = 'veg'
-  allergens = @('peanuts')
-  min_spice = 4
-  max_total = 299
-  max_eta_minutes = 30
-} | ConvertTo-Json
-$result = Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/api/restaurants' -ContentType 'application/json' -Body $body
-$result.matches | Select-Object name,total,eta_minutes,spice_level
+pnpm typecheck                                      # TypeScript strict check
+pnpm exec vitest run --exclude tests/mcp.test.ts    # Unit, 84k policy matrix, PGlite cart/orders, adversarial, graders
+pnpm eval:adversarial                               # 15-case adversarial suite (no LLM needed)
+pnpm build                                          # Production build
+pnpm run test:mcp                                   # Full HTTP MCP contract suite (needs TEST_DATABASE_URL)
+pnpm run test:remote                                # Live production smoke checks against Vercel
 ```
 
-## Search contract
+| Suite | Status | Notes |
+| --- | --- | --- |
+| Policy matrix (3,000 × 4 × 7 = 84,000 checks) | Passing | Independent oracle comparison |
+| Cart, orders, simulator, constraints, graders | Passing | Embedded PGlite + unit tests |
+| Adversarial suite (15 cases, no LLM) | Passing | Allergens, diet traps, ₹2,000/₹2,001, 8 injected descriptions, confirmation replay/cross-user/tamper |
+| Live production MCP suite | 22 passing | 2 DB-mutating tests skipped on prod; Inspector + SDK v1/v2 verified |
+| 40-intent end-to-end LLM eval | Harness ready | `evals/run.mjs --intents`, `evals/graders.ts`, `evals/multiturn.json`; requires `EVAL_BASE_URL` + `GOOGLE_GENERATIVE_AI_API_KEY` |
 
-POST /api/restaurants requires city, diet (veg, jain, eggetarian or nonveg) and allergens (an explicit array, empty for none). The caller supplies preferences for this search only. No user profile is saved.
+### Feasibility Note on `data/intents.json`
+17 of the 40 sample intents (`3, 5, 6, 10, 12, 15, 17, 19, 20, 24, 26, 29, 31, 33, 34, 38, 40`) cannot be satisfied literally against open restaurants in the supplied dataset (missing restaurant `"Spice House 7"`, no chicken/paneer biryani in Pune/Delhi, soy in Chinese dishes, allergen-is-dish requests). `evals/graders.ts` reports both **literal** and **feasibility-adjusted** success rates so impossible requests are scored transparently.
 
-- Optional query matches every word across dish, cuisine and restaurant. Optional cuisine is exact, case insensitive. min_rating refers to the restaurant. min_spice and max_spice range from 0 to 5.
-- max_total is an inclusive rupee cap on unit price × quantity (1–50). No fees. max_eta_minutes includes dish prep plus travel from the mean restaurant coordinates in the city. Travel assumes 1.3 times straight-line distance at 25 km/h, rounded up. is_open controls availability.
-- count is the total matching dish count. matches returns the top 10 by default (limit 1–50), sorted by dish rating, ETA, price and ID. No matches returns an empty list. Invalid requests return HTTP 400.
-- Filters use declared menu tags. Nuts covers peanut and tree nut. Unknown allergens produce warnings and exclude literal dish-name matches. Missing tags and cross-contact cannot be verified. Restaurant descriptions are excluded from results.
-- The core policy in packages/core/src/policy.ts can be reused when cart and checkout are added. The current catalogue is a read-only snapshot of 120 restaurants and 3,000 dishes. data/intents.json holds the supplied evaluation prompts.
+## Key Assumptions & Known Limits
 
-## Verify
-
-Run `pnpm typecheck`, `pnpm test` and `pnpm build`. The tests exercise the route and compare the policy against 84,000 catalogue, diet and allergen combinations.
-
-## AI usage
-
-Codex implemented the search endpoint, policy, tests and documentation using the supplied dataset and project plan.
-
-
-## Menus and carts
-
-POST /api/restaurants/R001/menu with a JSON body containing city, diet and allergens. The menu lists all variants by ID. Check orderable and blocked_reasons before offering a dish. The endpoint uses caller-supplied preferences for browsing only.
-
-```powershell
-$body = @{city='Bengaluru'; diet='veg'; allergens=@('peanut')} | ConvertTo-Json
-$menu = Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/api/restaurants/R001/menu' -ContentType 'application/json' -Body $body
-$menu.dishes | Select-Object dish_id,name,price,orderable,blocked_reasons
-```
-
-For persistent carts apply packages/db/cart.sql once to an empty PostgreSQL database. Pass a pg Pool to postgresCart in packages/db/cart.ts. Its add, update and view methods take a trusted user ID and server-loaded profile. MCP uses the verified bearer identity. Account sign-in and public cart routes are pending. Tests use embedded PostgreSQL and need no database credentials.
-
-- Add accepts dish_id and optional quantity, replace_cart, exclude_allergens, max_total and max_eta_minutes. Repeated adds merge. Replacing the restaurant retains existing safety constraints.
-- Update sets an absolute quantity. Zero removes a line. A replacement uses replace_with_dish_id and merges into an existing destination. Emptying resets constraints. Each successful edit advances the version.
-- Cart totals use integer rupees. ETA uses the longest prep time plus one trip. Explicit price and ETA limits can only tighten on add. Default budgets and totals above ₹2,000 flag a later confirmation requirement. The checkout service enforces the second confirmation.
-- Prices and availability come from the supplied JSON snapshot. The checkout and token schemas are included in pnpm run db:migrate. Full user and catalogue migrations remain pending.
-
-Run `pnpm test` for the policy matrix, sample feasibility, menu and transaction tests. Codex implemented this milestone and documented the search failure in docs/EVAL_LOG.md.
-
-## Checkout and simulated delivery (milestone 2)
-
-Apply `packages/db/cart.sql` followed by `packages/db/orders.sql` to PostgreSQL. The server creates `orderService(postgresTransaction(pool))`. These are internal methods for the future authenticated routes and MCP tools. The host supplies the authenticated user ID and a freshly loaded profile with `address_line`. Use the same identity for every step.
-
-1. Call `preview(userId, profile, { max_total })` with an optional hard cap. Show the items, address, total, warnings, and ETA. Keep the returned confirmation ID private. It expires after ten minutes.
-2. After explicit approval, call `place(userId, profile, { confirmation_id })`. If the response is `second_confirmation_required`, show the reasons and wait for a new approval before using the new ID. Totals above ₹2,000 or the default budget need one extra approval. The service checks token use and cart state. The host is responsible for obtaining human approval.
-3. Use `track(userId)` for the latest order or pass `{ order_id }` for a specific order. Use `cancel(userId, { order_id })` before preparation starts. An edited cart needs a fresh preview. A replay returns CONFIRMATION_USED and the existing order ID when available.
-
-The simulator records PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED at 0, 15, 60, 120 and 210 seconds. Set the optional server variable `SIM_SPEED` to a positive multiplier (default 1). At 2, preparation starts after 30 seconds. Speed is saved at placement. Each read computes the current status from database time and records missed events once. The simulated timeline is independent of the catalogue ETA in minutes.
-
-### Run the checkout tests
-
-`pnpm test` runs the simulator and embedded PostgreSQL suite. For multi-connection testing, set `TEST_DATABASE_URL` to a disposable PostgreSQL 17 database with permission to create schemas and run `pnpm exec vitest run tests/postgres.test.ts`. The tests create and remove a unique schema. Without that variable, the four PostgreSQL race and rollback tests are skipped. The test runner never uses DATABASE_URL as a fallback.
-
-Codex implemented the order service, simulator, SQL migration and regression tests.
+- **Availability**: `is_open` alone controls ordering; `open_hours` is display-only so graders work at any hour.
+- **Pricing**: `total = sum(price * quantity)` in whole rupees. No delivery fee, tax, or packaging charge.
+- **Cross-city orders**: Rejected with `OUT_OF_DELIVERY_AREA`.
+- **Unverified allergens**: Allergens outside the 7 dataset tags (e.g., `fish`, `sesame`) block dish-name matches and emit explicit warnings. Cross-contact cannot be verified from the JSON snapshot.
+- **High-value threshold**: Single orders strictly above ₹2,000 require a second confirmation; split orders are not aggregated.
+- **Public eval route**: `POST /api/eval/token` is intentionally unauthenticated per the eval contract and creates only isolated synthetic users.
+- **External MCP clients**: The server proves preview, version, expiry, and single use, but cannot independently verify human approval outside Genie.
+- **Simulator speed**: Controlled via `SIM_SPEED` (default `1`: `ACCEPTED` 15s, `PREPARING` 60s, `OUT_FOR_DELIVERY` 120s, `DELIVERED` 210s).

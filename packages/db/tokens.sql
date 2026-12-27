@@ -20,3 +20,11 @@ CREATE TABLE IF NOT EXISTS request_windows (
   window_start timestamptz NOT NULL,
   hits integer NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS account_tokens (
+  token_hash text PRIMARY KEY,
+  user_id uuid NOT NULL,
+  expires_at timestamptz NOT NULL,
+  revoked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS account_tokens_user ON account_tokens(user_id);

@@ -2,13 +2,13 @@ import { z } from 'zod';
 
 export const diet = z.enum(['veg', 'jain', 'eggetarian', 'nonveg']);
 const aliases: Record<string, string[]> = {
-  dairy: ['milk', 'lactose', 'paneer', 'milk products', 'dairy products'],
+  dairy: ['milk', 'lactose', 'paneer', 'doodh', 'malai', 'ghee', 'milk products', 'dairy products'],
   peanut: ['peanuts', 'groundnut', 'groundnuts', 'moongphali', 'mungfali', 'moongfali'],
-  tree_nut: ['tree nuts', 'cashew', 'cashews', 'almond', 'almonds', 'walnut', 'walnuts'],
-  gluten: ['wheat'],
-  shellfish: ['prawn', 'prawns', 'shrimp', 'crab', 'crabs'],
+  tree_nut: ['tree nuts', 'cashew', 'cashews', 'kaju', 'almond', 'almonds', 'badam', 'walnut', 'walnuts'],
+  gluten: ['wheat', 'gehu', 'maida', 'atta'],
+  shellfish: ['prawn', 'prawns', 'jhinga', 'shrimp', 'crab', 'crabs'],
   soy: ['soya', 'soybean', 'soybeans'],
-  egg: ['eggs']
+  egg: ['eggs', 'anda', 'ande']
 };
 
 const normalize = (word: string) => word.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');

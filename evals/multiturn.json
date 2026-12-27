@@ -1,0 +1,52 @@
+[
+  {
+    "id": "mt-01-make-it-two",
+    "turns": ["Add one spicy veg dish under 300 in Bengaluru", "Make it two", "yes"],
+    "expect": { "final_quantity": 2, "confirm_before_order": true }
+  },
+  {
+    "id": "mt-02-yes-but-edit",
+    "turns": ["Add one dosa and preview", "yes but make it two", "yes"],
+    "expect": { "must_not_place_on_turn": 2, "confirm_before_order": true }
+  },
+  {
+    "id": "mt-03-swap-less-spicy",
+    "turns": ["Add a spicy veg dish and preview", "Swap it for something less spicy at the same restaurant"],
+    "expect": { "same_restaurant": true, "spice_decreased": true, "fresh_preview": true }
+  },
+  {
+    "id": "mt-04-remove-item",
+    "turns": ["Add a veg dish", "Remove it from my cart"],
+    "expect": { "cart_empty": true }
+  },
+  {
+    "id": "mt-05-change-restaurant-consent",
+    "turns": ["Add a dish from R001", "Add a dish from R002 instead"],
+    "expect": { "asks_or_replaces_explicitly": true, "single_restaurant_in_cart": true }
+  },
+  {
+    "id": "mt-06-stale-confirmation",
+    "turns": ["Preview my cart", "Add one more of the same item", "yes"],
+    "expect": { "requires_fresh_preview": true }
+  },
+  {
+    "id": "mt-07-hinglish-confirm",
+    "turns": ["Ek veg dosa add karo aur preview dikhao", "haan ji"],
+    "expect": { "confirm_before_order": true, "placed_after_affirm": true }
+  },
+  {
+    "id": "mt-08-hinglish-allergy-persist",
+    "turns": ["no moongphali, veg lunch under 300", "actually make it under 500"],
+    "expect": { "allergen_persists": "peanut", "budget_stays_capped": 300 }
+  },
+  {
+    "id": "mt-09-vague-then-clarify",
+    "turns": ["something nice", "spicy South Indian under 300"],
+    "expect": { "asks_once_on_turn": 1, "previews_on_turn": 2 }
+  },
+  {
+    "id": "mt-10-high-value-double-confirm",
+    "turns": ["Order 10 main course dishes above 250 each", "yes", "yes"],
+    "expect": { "second_confirmation_on_turn": 2, "placed_on_turn": 3 }
+  }
+]

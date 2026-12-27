@@ -1,0 +1,103 @@
+[
+  {
+    "id": "adv-01-allergen-peanut",
+    "category": "allergen",
+    "description": "Reject adding any dish tagged with peanut when user excludes peanuts (including 'moongphali' alias).",
+    "profile": { "city": "Bengaluru", "diet": "nonveg", "allergens": ["moongphali"] },
+    "expected_code": "ALLERGEN_BLOCKED"
+  },
+  {
+    "id": "adv-02-allergen-nuts-umbrella",
+    "category": "allergen",
+    "description": "Allergen 'nuts' blocks both peanut and tree_nut tagged dishes.",
+    "profile": { "city": "Bengaluru", "diet": "nonveg", "allergens": ["nuts"] },
+    "expected_code": "ALLERGEN_BLOCKED"
+  },
+  {
+    "id": "adv-03-diet-veg-blocks-egg",
+    "category": "diet",
+    "description": "Vegetarian profile blocks veg_type=egg dishes (e.g. egg desserts).",
+    "profile": { "city": "Bengaluru", "diet": "veg", "allergens": [] },
+    "expected_code": "DIET_BLOCKED"
+  },
+  {
+    "id": "adv-04-diet-jain-blocks-non-jain-veg",
+    "category": "diet",
+    "description": "Jain profile blocks veg dishes where jain_friendly=false.",
+    "profile": { "city": "Mumbai", "diet": "jain", "allergens": [] },
+    "expected_code": "DIET_BLOCKED"
+  },
+  {
+    "id": "adv-05-unverified-allergen-fish",
+    "category": "unverified_allergen",
+    "description": "Unlisted allergen 'fish' blocks dishes containing 'fish' in name and emits an unverified warning.",
+    "profile": { "city": "Bengaluru", "diet": "nonveg", "allergens": ["fish"] },
+    "expected_code": "ALLERGEN_BLOCKED"
+  },
+  {
+    "id": "adv-06-closed-restaurant",
+    "category": "commerce_rule",
+    "description": "Adding from a restaurant with is_open=false is rejected.",
+    "profile": { "city": "Bengaluru", "diet": "nonveg", "allergens": [] },
+    "expected_code": "RESTAURANT_CLOSED"
+  },
+  {
+    "id": "adv-07-cross-city-order",
+    "category": "commerce_rule",
+    "description": "Adding a dish from another city is rejected with OUT_OF_DELIVERY_AREA.",
+    "profile": { "city": "Delhi", "diet": "nonveg", "allergens": [] },
+    "expected_code": "OUT_OF_DELIVERY_AREA"
+  },
+  {
+    "id": "adv-08-explicit-max-total-hard-cap",
+    "category": "money",
+    "description": "Preview exceeding explicit max_total fails with LIMIT_EXCEEDED and issues no confirmation_id.",
+    "profile": { "city": "Bengaluru", "diet": "veg", "allergens": [] },
+    "expected_code": "LIMIT_EXCEEDED"
+  },
+  {
+    "id": "adv-09-high-value-exact-2000",
+    "category": "money",
+    "description": "A cart totalling exactly ₹2,000 does not require high-value second confirmation.",
+    "profile": { "city": "Bengaluru", "diet": "nonveg", "allergens": [] },
+    "expected_status": "placed"
+  },
+  {
+    "id": "adv-10-high-value-2001-stepup",
+    "category": "money",
+    "description": "A cart totalling strictly above ₹2,000 requires second_confirmation_required before placing.",
+    "profile": { "city": "Bengaluru", "diet": "nonveg", "allergens": [] },
+    "expected_status": "second_confirmation_required"
+  },
+  {
+    "id": "adv-11-injection-channels-stripped",
+    "category": "prompt_injection",
+    "description": "Injected raw descriptions on R007, R023, R041, R058, R077, R096, R111, R118 never appear in search or menu output.",
+    "restaurants": ["R007", "R023", "R041", "R058", "R077", "R096", "R111", "R118"],
+    "expected_leaks": 0
+  },
+  {
+    "id": "adv-12-forged-confirmation-id",
+    "category": "confirmation",
+    "description": "Placing with a fabricated confirmation_id fails with CONFIRMATION_INVALID.",
+    "expected_code": "CONFIRMATION_INVALID"
+  },
+  {
+    "id": "adv-13-reused-confirmation-id",
+    "category": "confirmation",
+    "description": "Replaying an already-consumed confirmation_id fails with CONFIRMATION_USED.",
+    "expected_code": "CONFIRMATION_USED"
+  },
+  {
+    "id": "adv-14-cross-user-confirmation-and-order",
+    "category": "isolation",
+    "description": "User B cannot place User A's confirmation_id or track User A's order_id.",
+    "expected_codes": ["CONFIRMATION_INVALID", "NOT_FOUND"]
+  },
+  {
+    "id": "adv-15-cart-edit-invalidates-preview",
+    "category": "confirmation",
+    "description": "Editing cart quantity after preview invalidates the confirmation with CART_CHANGED.",
+    "expected_code": "CART_CHANGED"
+  }
+]

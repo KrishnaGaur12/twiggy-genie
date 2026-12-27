@@ -47,13 +47,25 @@ export async function authenticate(pool: Pool, header: string | null) {
     `SELECT u.id,u.city,u.diet,u.allergens,u.default_budget,t.expires_at FROM access_tokens t
      JOIN eval_users u ON t.user_id=u.id
      WHERE t.token_hash=$1 AND t.revoked_at IS NULL AND t.expires_at > now()`, [digest(token)]);
-  const row = rows[0];
+  let row = rows[0];
+  if (!row) {
+    const tokenRecord = await pool.query(
+      'SELECT user_id, expires_at FROM account_tokens WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at > now()',
+      [digest(token)]
+    );
+    if (!tokenRecord.rowCount) return null;
+    const account = await pool.query(
+      'SELECT user_id AS id, city, diet, allergens, default_budget, address_line FROM user_profiles WHERE user_id=$1',
+      [tokenRecord.rows[0].user_id]
+    );
+    if (account.rowCount) row = { ...account.rows[0], expires_at: tokenRecord.rows[0].expires_at };
+  }
   if (!row) return null;
   return {
     userId: row.id as string, expiresAt: Math.floor(row.expires_at.getTime() / 1000),
     profile: { city: row.city as string, diet: preferences.shape.diet.parse(row.diet),
       allergens: row.allergens as string[],
-      default_budget: row.default_budget as number | null, address_line: 'Evaluation address, ' + row.city }
+      default_budget: row.default_budget as number | null, address_line: row.address_line ?? ('Evaluation address, ' + row.city) }
   };
 }
 export type Identity = NonNullable<Awaited<ReturnType<typeof authenticate>>>;
