@@ -13,7 +13,7 @@ beforeAll(async () => { await db.exec('CREATE TABLE user_profiles(user_id uuid P
 afterAll(() => db.close());
 async function user(diet = 'veg', allergens: string[] = [], city = 'Bengaluru', budget = 5000) { const id = randomUUID(); await db.query('INSERT INTO user_profiles VALUES($1,$2,$3,$4,$5,$6)', [id, city, diet, allergens, 'Synthetic delivery address', budget]); return id; }
 const dish = [...dishesById.values()].find(d => d.veg_type === 'veg' && places.get(d.restaurant_id)?.is_open && places.get(d.restaurant_id)?.city === 'Bengaluru')!;
-test('two participants contribute separately; edits cannot remove another personâ€™s items; host owns checkout', async () => {
+test('two participants contribute separately; edits cannot remove another participant\'s items; host owns checkout', async () => {
     const owner = await user(), guest = await user();
     const created = await groups.act(owner, null, { action: 'create', restaurant_id: dish.restaurant_id });
     const token = (created as {
@@ -40,6 +40,8 @@ test('two participants contribute separately; edits cannot remove another person
     };
     const placed = await groups.act(owner, token, { action: 'confirm', confirmation_id: fresh.preview.confirmation_id });
     expect(placed).toMatchObject({ order: { status: 'PLACED' } });
+    await expect(groups.act(guest, token, { action: 'join' })).resolves.toMatchObject({ order: { status: 'PLACED' } });
+    await expect(groups.act(await user(), token, { action: 'join' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect((await groups.view(guest, token)).order).not.toHaveProperty('address');
     expect((await groups.view(owner, token)).order).toHaveProperty('address');
     await expect(groups.act(guest, token, { action: 'set_item', dish_id: dish.id, quantity: 1 })).rejects.toMatchObject({ code: 'GROUP_CLOSED' });

@@ -44,14 +44,19 @@ export function mergeConstraints(previous: Constraints, message: string): Constr
     ? phrase.replace(/s$/, '') : undefined;
   const numbers: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
   const quantity = numbered ? numbers[numbered[1]] ?? Number(numbered[1]) : undefined;
+  const forTwo = text.match(/^(?:order |get me )?([a-z]+ [a-z]+) for (?:two|2)[.! ]*$/)?.[1];
+  const pair = forTwo && !/\b(?:order|get|please|table|food|dinner|breakfast|lunch|meals?|something|anything|dishes|spicy|light|veg|vegetarian|jain)\b/.test(forTwo) ? forTwo : undefined;
   const clearNamed = /\b(?:swap|replace|remove|something else|different dish|order something|order anything)\b/.test(text);
-  const namedDish = named ?? (clearNamed ? undefined : previous.namedDish);
+  const namedDish = named ?? pair ?? (clearNamed ? undefined : previous.namedDish);
   const editQuantity = text.match(/\b(?:make it|make them|quantity(?: to| of)?|change (?:it|them) to)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/)?.[1];
-  const namedQuantity = named ? quantity : clearNamed ? undefined : previous.namedDish && editQuantity
+  const namedQuantity = named ? quantity : pair ? 2 : clearNamed ? undefined : previous.namedDish && editQuantity
     ? numbers[editQuantity] ?? Number(editQuantity) : previous.namedQuantity;
   const exclusions = new Set(previous.allergens);
   const diet = /\bjain\b/i.test(text) ? 'jain' :
     /\b(?:vegetarian|veg)\b/i.test(text) && !/\bnon[- ]?veg/i.test(text) ? 'veg' : undefined;
+  for (const match of text.matchAll(/\b([a-z]+)[ -]free\b/g)) {
+    if (knownAllergens[match[1]]) exclusions.add(knownAllergens[match[1]]);
+  }
   const phrases = text.match(/(?:no|avoid|without|allergic to|allergy to|free of)\s+[a-z ,_-]+/g) ?? [];
   for (const phrase of phrases) {
     const words = phrase.replace(/^(?:no|avoid|without|allergic to|allergy to|free of)\s+/, '').split(/[^a-z_]+/).filter(Boolean);

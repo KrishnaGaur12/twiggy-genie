@@ -176,3 +176,77 @@ test('a disconnected telemetry consumer cannot prevent turn cleanup', async () =
         onTelemetry: () => { throw Error('stream closed'); }
     })).resolves.toBeUndefined();
 });
+
+test('standalone quantity edits clarify empty carts and use a new preview without a model', async () => {
+    await fresh();
+    const unexpected = async () => { throw Error('Unexpected model request'); };
+    const empty = await turn('make it two', unexpected);
+    expect(empty.telemetry?.askedUser).toBe(true);
+    expect(empty.events.find(e => e.type === 'text')?.data).toContain('?');
+    await turn('Add a dish', initial);
+    const result = await turn('make it two', unexpected);
+    expect(result.telemetry?.modelCalled).toBe(false);
+    expect(result.events.find(e => e.type === 'preview')?.data.items[0].quantity).toBe(2);
+    expect(result.events.some(e => e.type === 'order')).toBe(false);
+    expect((await turn('yes')).events.find(e => e.type === 'order')?.data.items[0].quantity).toBe(2);
+});
+
+test('doubling a dish above a hard cap keeps the cart and clears approval', async () => {
+    await fresh();
+    const first = await turn('Add a dish at most ' + spicy.price, initial);
+    expect(first.telemetry?.previewed).toBe(true);
+    const edit = await turn('make it two', async () => { throw Error('Unexpected model request'); });
+    expect(edit.events.find(e => e.type === 'text')?.data).toContain('exceeds your limit');
+    expect((await carts.view(current, profile)).items[0].quantity).toBe(1);
+    expect((await turn('yes')).events.find(e => e.type === 'text')?.data).toContain('no pending preview');
+});
+
+test('an ambiguous quantity edit leaves both dishes untouched and revokes approval', async () => {
+    await fresh();
+    await turn('Add two different dishes', async tools => {
+        await tools.get_menu.execute({ restaurant_id: venue.id });
+        for (const dish of [spicy, mild]) await tools.add_to_cart.execute({ dish_id: dish.id, quantity: 1 });
+        await tools.preview_order.execute({});
+    });
+    const result = await turn('make it two', async () => { throw Error('Unexpected model request'); });
+    expect(result.telemetry?.askedUser).toBe(true);
+    expect((await carts.view(current, profile)).items.map(item => item.quantity)).toEqual([1, 1]);
+    expect((await turn('yes')).events.find(e => e.type === 'text')?.data).toContain('no pending preview');
+});
+
+test('a failed follow-up cannot approve the old preview', async () => {
+    await fresh();
+    await turn('Add one', initial);
+    await expect(turn('Change the dish', async () => { throw Error('interrupted'); })).rejects.toThrow();
+    expect((await turn('yes')).events.find(e => e.type === 'text')?.data).toContain('no pending preview');
+    await expect(orders.track(current)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+test('clarification stops cart actions and survives a provider interruption', async () => {
+    await fresh();
+    bridge.fail = true;
+    const result = await turn('something nice', async tools => {
+        await tools.ask_user.execute({ question: 'Which cuisine?', options: ['Indian', 'Chinese'] });
+        expect(await tools.add_to_cart.execute({ dish_id: spicy.id, quantity: 1 })).toMatchObject({ isError: true });
+    });
+    expect(result.events.find(e => e.type === 'text')?.data).toContain('Which cuisine?');
+    expect((await carts.view(current, profile)).items).toHaveLength(0);
+});
+
+test('diet labels are filters while named food stays searchable', async () => {
+    await fresh();
+    const original = bridge.call;
+    const searches: Record<string, unknown>[] = [];
+    bridge.call = async input => {
+        if (input.name === 'search_restaurants') searches.push(input.arguments);
+        return original(input);
+    };
+    try {
+        await turn('Jain food, gluten free', async tools => {
+            await tools.search_restaurants.execute({ cuisine: 'Jain', query: 'gluten-free' });
+            await tools.search_restaurants.execute({ query: 'Jain paneer' });
+        });
+        expect(searches[0]).toEqual({ veg_only: true, exclude_allergens: ['gluten'] });
+        expect(searches[1]).toMatchObject({ query: 'Jain paneer', exclude_allergens: ['gluten'] });
+    } finally { bridge.call = original; }
+});

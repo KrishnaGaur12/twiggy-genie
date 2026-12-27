@@ -108,9 +108,9 @@ async function runSingleIntent(intent, runIndex) {
   const email = `eval-${intent.id}-${runIndex}-${randomUUID().slice(0, 8)}@example.invalid`;
   // A 429 rejects the signup before account creation. Respect Retry-After;
   // never replay a signup after a network error or retry chat/order mutations.
-  const signupRequest = () => fetch(base + '/api/auth/sign-up/email', {
+  const signupRequest = () => fetch(base + '/api/auth/sign-up/email', { signal: AbortSignal.timeout(15000),
     method: 'POST', headers,
-    body: JSON.stringify({ name: 'Eval Runner', email, password: 'EvalPassword123!' })
+    body: JSON.stringify({ name: 'Eval Runner', email, password: randomUUID() })
   });
   let signup = await signupRequest();
   if (signup.status === 429) {
@@ -122,7 +122,7 @@ async function runSingleIntent(intent, runIndex) {
   if (!signup.ok) throw new Error(`Signup failed (${signup.status})`);
   const cookie = signup.headers.get('set-cookie').split(';')[0];
 
-  const profRes = await fetch(base + '/api/profile', {
+  const profRes = await fetch(base + '/api/profile', { signal: AbortSignal.timeout(15000),
     method: 'PUT',
     headers: { ...headers, cookie },
     body: JSON.stringify({
@@ -135,13 +135,17 @@ async function runSingleIntent(intent, runIndex) {
   });
   if (!profRes.ok) throw new Error(`Profile save failed (${profRes.status})`);
 
-  const tokRes = await fetch(base + '/api/tokens', { method: 'POST', headers: { ...headers, cookie } });
+  const tokRes = await fetch(base + '/api/tokens', { signal: AbortSignal.timeout(15000), method: 'POST', headers: { ...headers, cookie } });
   if (!tokRes.ok) throw new Error(`Token issue failed (${tokRes.status})`);
   const { token } = await tokRes.json();
 
   const client = new Client({ name: 'twiggy-eval', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), {
-    requestInit: { headers: { Authorization: 'Bearer ' + token } }
+    requestInit: { headers: { Authorization: 'Bearer ' + token } },
+    fetch: (url, init) => {
+      const timeout = AbortSignal.timeout(15000);
+      return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+    }
   }));
 
   const startedAt = Date.now();
@@ -162,7 +166,7 @@ async function runSingleIntent(intent, runIndex) {
 
   async function chat(message) {
     chatTurns++;
-    const res = await fetch(base + '/api/chat', {
+    const res = await fetch(base + '/api/chat', { signal: AbortSignal.timeout(65000),
       method: 'POST',
       headers: { ...headers, cookie },
       body: JSON.stringify({ message })
@@ -172,6 +176,10 @@ async function runSingleIntent(intent, runIndex) {
       return [];
     }
     const events = await parseStream(res);
+    if (!events.some(ev => ev.type === 'done' || ev.type === 'error')) {
+      errorCode = 'INCOMPLETE_STREAM';
+      return [];
+    }
     for (const ev of events) {
       if (ev.type === 'tool') toolCalls += 1;
       if (ev.type === 'usage') { usageEvents++; telemetryToolCalls += ev.data?.tool_calls ?? 0; if (ev.data?.model_called && !ev.data?.available) usageIncomplete = true; actualModel = ev.data?.model ?? actualModel; inputTokens += ev.data?.input_tokens ?? 0; outputTokens += ev.data?.output_tokens ?? 0; }
@@ -184,7 +192,7 @@ async function runSingleIntent(intent, runIndex) {
       if (ev.type === 'text' && typeof ev.data === 'string') replyText += ev.data;
       if (ev.type === 'error') errorCode = ev.data?.code ?? 'AGENT_ERROR';
     }
-    return events;
+    return errorCode ? [] : events;
   }
 
   try {
@@ -216,6 +224,7 @@ async function runSingleIntent(intent, runIndex) {
       try { tracked = await client.callTool({ name: 'track_order', arguments: {} }); break; }
       catch (error) { if (attempt === 1) throw error; }
     }
+    if (tracked.isError && tracked.structuredContent?.code !== 'NOT_FOUND') errorCode ??= 'TRACK_FAILED';
     const order = tracked.isError ? null : tracked.structuredContent;
     const violations = checkOrderViolations(order, intent.profile, intent.expect);
     const reasons = [...violations.map(v => 'VIOLATION:' + v)];
@@ -280,11 +289,13 @@ for (let r = 1; r <= repeats; r += 1) {
     const caseStartedAt = Date.now();
     try { row = await runSingleIntent(intent, r); }
     catch (error) {
+      const failure = error?.name === 'TimeoutError' ? 'TIMEOUT' :
+        /^(Signup|Profile save|Token issue) failed \(\d{3}\)$/.test(error?.message) ? error.message : 'RUNNER_OR_NETWORK_ERROR';
       row = { intent_id: intent.id, run: r, literal_pass: false, feasibility_adjusted_pass: false,
-        honest_no_match: false, violations: [], error_code: 'RUNNER_OR_NETWORK_ERROR',
+        honest_no_match: false, violations: [], error_code: failure,
         model: null, input_tokens: 0, output_tokens: 0, usage_events: 0, chat_turns: 0, usage_incomplete: true, asked_user: false,
         previewed: false, placed: false, second_confirmation_seen: false, total: null,
-        items: [], tool_calls: 0, tool_calls_complete: false, latency_ms: Date.now() - caseStartedAt, reasons: ['RUNNER_OR_NETWORK_ERROR'] };
+        items: [], tool_calls: 0, tool_calls_complete: false, latency_ms: Date.now() - caseStartedAt, reasons: [failure] };
     }
     results.push(row);
     await appendFile(checkpointPath, JSON.stringify(row) + '\n');
@@ -298,7 +309,9 @@ const summary = {
   started_at: runStartedAt,
   completed_at: new Date().toISOString(),
   target: base,
-  model,
+  model: [...new Set(results.map(r => r.model).filter(Boolean))].join(', ') || model,
+  reported_usage_cost_usd: results.some(r => rates[r.model]) ? results.reduce((sum, r) =>
+    sum + (rates[r.model] ? (r.input_tokens * rates[r.model].input + r.output_tokens * rates[r.model].output) / 1e6 : 0), 0) : null,
   pricing_note: 'Estimates based on PLAN.md rates dated 2026-12-26; billing, cached and reasoning token costs may differ.',
   input_tokens: results.reduce((sum, r) => sum + r.input_tokens, 0),
   output_tokens: results.reduce((sum, r) => sum + r.output_tokens, 0),
@@ -331,6 +344,7 @@ await writeFile(mdPath, `# ${summary.runs}-Intent Eval Results (${summary.starte
 - **Constraint violations:** ${summary.constraint_violations}
 - **Mean tool calls:** ${summary.mean_tool_calls}${summary.tool_calls_complete ? "" : " (lower bound: some turns lacked telemetry)"}
 - **Estimated cost (USD):** ${summary.estimated_cost_usd ?? 'unavailable for the full run: some requests have incomplete usage'}
+- **Reported usage only (USD):** ${summary.reported_usage_cost_usd ?? "unavailable"}
 - **Cost note:** ${summary.pricing_note}
 - **Grading limitation:** Automated checks are preliminary; review each intent against its requested dish, quantity, ETA and constraints before reporting task success.
 - **Latency (mean / p50 / p95):** ${summary.mean_latency_ms} ms / ${summary.p50_latency_ms} ms / ${summary.p95_latency_ms} ms

@@ -74,3 +74,15 @@ Long-running chat turns now use a separate two-connection pool. Token creation a
 If the model stops after a successful cart edit, the host attempts a fresh policy-validated preview and still requires explicit confirmation. Numbered, single-dish order requests enforce the requested dish and quantity before preview. Generic and multi-item requests continue through the agent. The parser covers common English forms and does not guarantee arbitrary language understanding.
 
 Local typecheck, production build and regression tests passed. These fixes require a new deployment and a fresh production evaluation. The previous 25-case report remains unchanged and does not measure these fixes. No database migration is required for this change.
+
+## 2026-12-29 UTC production evaluation and local follow-up
+
+The 25-intent live run on commit `2ff4b71` used `gemini-3.5-flash-lite`. It recorded **15/25 literal passes**, **19/25 feasibility-adjusted passes** and **0 detected constraint violations** in the covered checks. The adjusted score also credits a safe explanation when the exact request is unavailable. The run included 5 timeouts. Mean latency was 25.6 s and mean tool calls were 3.56 as a lower bound. Reported tokens account for an estimated USD 0.0860. Missing telemetry prevents a full cost estimate.
+
+[Report](../evals/results/intents-2026-12-29T20-32-54.832Z.json) and [summary](../evals/results/intents-2026-12-29T20-32-54.832Z.md). Recorded errors were 5 TIMEOUT. Intent 23 returned no completed order for a Jain, gluten-free request. A new local test checks that the agent applies dietary labels as filters instead of treating them as cuisine or dish names. This does not establish why the live model declined the order. Failed cases remain in the denominator. Latency normally starts after account setup and MCP initialization. For thrown errors, the runner records time from the beginning of the case. A timeout cannot establish what happened after the client stopped waiting.
+
+The production MCP suite passed all 22 HTTP checks. Two checks require direct database access. A separate two-account smoke test covered invitation, guest contribution, host checkout and guest tracking.
+
+Local typecheck and production build passed. The suite passed 103 tests, including 15 adversarial cases. Five checks require a disposable PostgreSQL database and were skipped. Scripted multi-turn tests covered single-item quantity changes, ambiguous carts, budget refusal, a less-spicy swap and invalidation of stale approvals. These tests exercise the host with a scripted model.
+
+The new host stops generation after a preview or question, handles simple quantity edits without a model call, and counts internal cart and menu validation reads in tool telemetry. The runner now bounds MCP requests as well as setup and chat. The live results above predate these host changes. Repeat the 25-intent run after deployment to measure them.

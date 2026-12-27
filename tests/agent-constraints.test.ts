@@ -48,3 +48,12 @@ test('explicit numbered dish requests persist and quantity edits update the cons
   expect(mergeConstraints({ allergens: [] }, 'order two spicy veg dishes').namedDish).toBeUndefined();
   expect(mergeConstraints({ allergens: [] }, 'add one naan').namedDish).toBeUndefined();
 });
+
+test('recognizes suffix exclusions and named pairs', () => {
+  expect(mergeConstraints({ allergens: [] }, 'jain food, gluten free')).toMatchObject({ diet: 'jain', allergens: ['gluten'] });
+  expect(mergeConstraints({ allergens: [] }, 'dairy-free lunch').allergens).toEqual(['dairy']);
+  expect(mergeConstraints({ allergens: [] }, 'chicken biryani for two')).toMatchObject({ namedDish: 'chicken biryani', namedQuantity: 2 });
+  for (const request of ['light lunch for two', 'order pizza for two', 'table please for two']) {
+    expect(mergeConstraints({ allergens: [] }, request).namedDish).toBeUndefined();
+  }
+});

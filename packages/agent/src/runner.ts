@@ -158,6 +158,7 @@ export async function runTurn(
   let client: Awaited<ReturnType<typeof createMCPClient>> | undefined;
   let transaction = false;
   let phase = 'token';
+  let lockedState = false;
 
   try {
     const inserted = await connection.query(
@@ -171,17 +172,28 @@ export async function runTurn(
         type: 'http',
         url: new URL('/mcp', baseURL).toString(),
         headers: { Authorization: 'Bearer ' + token },
-        terminateSessionOnClose: false
+        terminateSessionOnClose: false,
+        fetch: (url, init) => {
+          const remaining = Math.max(1, 55000 - Math.ceil(performance.now() - startedAt));
+          const timeout = AbortSignal.timeout(Math.min(remaining, 10000));
+          return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([timeout, init.signal]) : timeout });
+        }
       }
     });
     // Initialization is read-only. Never replay a tool mutation after an uncertain response.
-    phase = 'mcp_connect';
-    client = await retryRead(connect);
     phase = 'chat_state';
     const call = async (name: string, args: Record<string, unknown> = {}) => {
       const readOnly = ['search_restaurants', 'get_menu', 'view_cart', 'track_order', 'get_order_history'].includes(name);
       const invoke = () => client!.callTool({ name, arguments: args }) as Promise<ToolReply>;
       return readOnly ? retryRead(invoke) : invoke();
+    };
+
+    // Count host-side validation reads as well as model requests. A network
+    // retry is still one logical tool call.
+    const hostCall = (name: string, args: Record<string, unknown> = {}) => {
+      telemetry.toolCalls++;
+      telemetry.toolNames.push(name);
+      return call(name, args);
     };
 
     await connection.query('BEGIN');
@@ -192,10 +204,14 @@ export async function runTurn(
     const row = (await connection.query<Row>(
       'SELECT messages, constraints, pending_confirmation, pending_preview FROM chat_state WHERE user_id=$1 FOR UPDATE', [userId]
     )).rows[0];
+    lockedState = true;
+    phase = 'mcp_connect';
+    client = await retryRead(connect);
+    phase = 'chat_state';
     row.messages = Array.isArray(row.messages) ? row.messages : [];
     row.constraints = mergeConstraints(row.constraints ?? { allergens: [] }, message);
     if (/\bless spicy\b/i.test(message)) {
-      const currentCart = readable(await call('view_cart'));
+      const currentCart = readable(await hostCall('view_cart'));
       const items = Array.isArray(currentCart.items) ? currentCart.items as { spice_level?: number }[] : [];
       const levels = items.flatMap(item => typeof item.spice_level === 'number' ? [item.spice_level] : []);
       if (levels.length) row.constraints.maxSpice = Math.min(row.constraints.maxSpice ?? 5, Math.max(0, Math.max(...levels) - 1));
@@ -218,9 +234,7 @@ export async function runTurn(
       row.pending_confirmation = null;
       row.pending_preview = null;
       phase = 'checkout';
-      const result = await call('place_order', { confirmation_id: confirmationId });
-      telemetry.toolCalls += 1;
-      telemetry.toolNames.push('place_order');
+      const result = await hostCall('place_order', { confirmation_id: confirmationId });
       const data = readable(result);
       if (result.isError) {
         telemetry.outcome = 'error';
@@ -290,7 +304,7 @@ export async function runTurn(
     }
 
     async function validateCart() {
-      const cartResult = await call('view_cart');
+      const cartResult = await hostCall('view_cart');
       if (cartResult.isError) return cartResult;
       const cart = readable(cartResult);
       if (!Array.isArray(cart.items) || !cart.items.length || typeof cart.restaurant_id !== 'string') {
@@ -299,7 +313,7 @@ export async function runTurn(
       if (row.constraints.maxTotal !== undefined && Number(cart.total) > row.constraints.maxTotal) {
         return shortError('LIMIT_EXCEEDED', 'The cart exceeds the requested budget.');
       }
-      const menuResult = await call('get_menu', { restaurant_id: cart.restaurant_id });
+      const menuResult = await hostCall('get_menu', { restaurant_id: cart.restaurant_id });
       if (menuResult.isError) return menuResult;
       const menu = readable(menuResult);
       const venue = menu.restaurant as { id?: string; name?: string } | undefined;
@@ -354,12 +368,23 @@ export async function runTurn(
           telemetry.toolCalls += 1;
           telemetry.toolNames.push(name);
           const args = { ...(input as Record<string, unknown>) };
+          if (askedQuestion) return shortError('VALIDATION', 'Wait for the user to answer before continuing.');
           if (name === 'search_restaurants') {
             args.exclude_allergens = [...new Set([...(Array.isArray(args.exclude_allergens) ? args.exclude_allergens : []),
               ...row.constraints.allergens])];
             if (row.constraints.maxTotal !== undefined) args.max_price = Math.min(Number(args.max_price ?? Infinity), row.constraints.maxTotal);
             if (row.constraints.maxEtaMinutes !== undefined) args.max_eta_minutes = Math.min(Number(args.max_eta_minutes ?? Infinity), row.constraints.maxEtaMinutes);
             if (row.constraints.diet) args.veg_only = true;
+            // Dietary labels are policy filters, not dish or cuisine names.
+            // Keep actual dish requests such as "Jain paneer" intact.
+            for (const key of ['query', 'cuisine']) {
+              const label = String(args[key] ?? '').trim().toLowerCase();
+              if ((row.constraints.diet === 'jain' && /^jain(?: food)?$/.test(label)) ||
+                  (row.constraints.diet && /^veg(?:etarian)?(?: food)?$/.test(label)) ||
+                  (row.constraints.allergens.includes('gluten') && /^gluten[ -]free(?: food)?$/.test(label))) {
+                delete args[key];
+              }
+            }
             if (row.constraints.maxSpice !== undefined) args.max_spice = Math.min(Number(args.max_spice ?? 5), row.constraints.maxSpice);
             if (row.constraints.namedDish) { delete args.cuisine; args.query = row.constraints.namedDish; }
           }
@@ -418,6 +443,45 @@ export async function runTurn(
       };
     }
 
+    // A standalone quantity edit has an unambiguous action only for a single line.
+    const quantityWord = message.trim().toLowerCase().match(/^make (?:it|that|them) (one|two|three|four|five|six|seven|eight|nine|ten|[1-9]|[1-4]\d|50)[.!]?$/)?.[1];
+    if (quantityWord) {
+      const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+      const quantity = Number(quantityWord) || words.indexOf(quantityWord) + 1;
+      const invoke = async (name: string, args: Record<string, unknown>) =>
+        modelTools[name].execute!(args, { toolCallId: name, messages: [], context: {} }) as Promise<ToolReply>;
+      const cart = await invoke('view_cart', {});
+      const items = readable(cart).items;
+      let reply = 'I could not verify the cart. Please check it before continuing.';
+      if (!cart.isError && Array.isArray(items)) {
+        if (items.length !== 1) {
+          reply = items.length ? 'Which dish should I change the quantity of?' : 'Which dish would you like me to add?';
+          telemetry.askedUser = true;
+          telemetry.outcome = 'asked';
+        } else {
+          if (row.constraints.namedDish) row.constraints.namedQuantity = quantity;
+          const edit = await invoke('update_cart_item', { dish_id: items[0].dish_id, quantity });
+          if (edit.isError) {
+            reply = readable(edit).code === 'LIMIT_EXCEEDED'
+              ? 'That quantity exceeds your limit. What smaller quantity would you like?'
+              : 'I could not update that item. Please review the cart.';
+          } else {
+            const preview = await invoke('preview_order', {});
+            reply = row.pending_confirmation
+              ? 'Updated to ' + quantity + '. Total INR ' + readable(preview).total + '. Review the preview and confirm to order.'
+              : 'The cart changed. Review your items and request a fresh preview.';
+          }
+        }
+      }
+      row.messages.push({ role: 'assistant', content: reply });
+      await saveState(connection, userId, row);
+      await connection.query('COMMIT');
+      transaction = false;
+      send('text', reply);
+      send('done', {});
+      return;
+    }
+
     telemetry.modelCalled = true;
     const result = streamText({
       model: google(modelName),
@@ -443,7 +507,9 @@ export async function runTurn(
       ].join(' '),
       messages: [...previousMessages, { role: 'user' as const, content: message }],
       tools: modelTools,
-      stopWhen: isStepCount(options.maxSteps ?? 12),
+      // The UI already has the verified preview or options. No further model
+      // request is needed until the user answers.
+      stopWhen: [isStepCount(options.maxSteps ?? 12), () => Boolean(row.pending_confirmation || askedQuestion)],
       abortSignal: AbortSignal.timeout(Math.max(1000, Math.min(options.timeoutMs ?? 50000,
         52000 - Math.round(performance.now() - startedAt))))
     });
@@ -462,7 +528,7 @@ export async function runTurn(
       if (!row.pending_confirmation && cartChanged) {
         const blocked = await validateCart();
         if (!blocked) {
-          const result = await call('preview_order', row.constraints.maxTotal === undefined ? {} : { max_total: row.constraints.maxTotal });
+          const result = await hostCall('preview_order', row.constraints.maxTotal === undefined ? {} : { max_total: row.constraints.maxTotal });
           const preview = readable(result);
           if (!result.isError && typeof preview.confirmation_id === 'string') {
             row.pending_confirmation = sealConfirmation(preview.confirmation_id, userId, secret);
@@ -474,11 +540,11 @@ export async function runTurn(
           }
         }
       }
-      if (!row.pending_confirmation && !lastSearchEmpty && !cartChanged) throw error;
+      if (!row.pending_confirmation && !lastSearchEmpty && !cartChanged && !askedQuestion) throw error;
       const fallback = row.pending_confirmation
         ? 'Your verified cart preview is ready. Review it and confirm only if you want to place the order.'
         : cartChanged ? 'Your cart may have changed. Review it and request a fresh preview before ordering.'
-        : 'No safe match is available for all requested filters. I cannot relax your diet or allergens. Try another dish or cuisine.';
+        : askedQuestion || 'No safe match is available for all requested filters. I cannot relax your diet or allergens. Try another dish or cuisine.';
       text += (text ? '\n' : '') + fallback;
       send('text', (text === fallback ? '' : '\n') + fallback);
     }
@@ -488,9 +554,18 @@ export async function runTurn(
       telemetry.inputTokens = usage.inputTokens ?? 0;
       telemetry.outputTokens = usage.outputTokens ?? 0;
     } catch { /* Usage telemetry is best-effort. */ }
-    if (!text.trim() && askedQuestion) {
-      text = askedQuestion;
-      send('text', text);
+    if (!modelFailed && row.pending_preview) {
+      const preview = row.pending_preview;
+      const items = Array.isArray(preview.items) ? preview.items.map(item => item.quantity + ' x ' + item.name).join(', ') : '';
+      const summary = (text.trim() ? '\n' : '') + items + '. Total INR ' + preview.total +
+        ', ETA ' + preview.eta_minutes + ' minutes. Review the preview and confirm to order.';
+      text += summary;
+      send('text', summary);
+    }
+    if (askedQuestion && !row.pending_preview && !text.includes(askedQuestion)) {
+      const question = (text.trim() ? '\n' : '') + askedQuestion;
+      text += question;
+      send('text', question);
     }
     if (!text.trim() && !row.pending_confirmation) {
       text = lastSearchEmpty
@@ -509,7 +584,20 @@ export async function runTurn(
     console.warn(JSON.stringify({ event: 'genie_turn_failure', phase,
       ...(typeof status === 'number' ? { status } : {}) }));
     telemetry.outcome = 'error';
-    if (transaction) await connection.query('ROLLBACK').catch(() => {});
+    if (transaction) {
+      // An interrupted edit must never leave an earlier approval usable on the next turn.
+      // Clear it under the same per-user lock before allowing a later confirmation.
+      try {
+        if (lockedState) {
+          await connection.query('UPDATE chat_state SET pending_confirmation=NULL, pending_preview=NULL WHERE user_id=$1', [userId]);
+          await connection.query('COMMIT');
+        } else {
+          await connection.query('ROLLBACK');
+        }
+      } catch {
+        await connection.query('ROLLBACK').catch(() => {});
+      }
+    }
     throw error;
   } finally {
     telemetry.latencyMs = Math.round(performance.now() - startedAt);

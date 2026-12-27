@@ -7,6 +7,7 @@ type Group = {
         name: string;
     };
     cart: {
+        version: number;
         items: {
             dish_id: string;
             name: string;
@@ -52,7 +53,14 @@ export default function GroupPage() {
         name: string;
     }[]>([]);
     useEffect(() => {
-        setInvite(location.hash.slice(1));
+        const changeInvite = () => {
+            setInvite(location.hash.slice(1));
+            setGroup(null);
+            setCopied(false);
+            setError("");
+        };
+        changeInvite();
+        window.addEventListener('hashchange', changeInvite);
         void fetch('/api/profile').then(r => r.ok ? r.json() : null).then(async (data) => { if (!data?.profile)
             return; const p = data.profile; const res = await fetch('/api/restaurants', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ city: p.city, diet: p.diet, allergens: p.allergens, limit: 50 }) }); if (!res.ok)
             return; const found = await res.json(); const unique = new Map<string, {
@@ -60,6 +68,7 @@ export default function GroupPage() {
             name: string;
         }>(); for (const m of found.matches ?? [])
             unique.set(m.restaurant.id, m.restaurant); setVenues([...unique.values()]); }).catch(() => { });
+        return () => window.removeEventListener('hashchange', changeInvite);
     }, []);
     async function call(action?: Record<string, unknown>) {
         if (busy)
@@ -67,25 +76,61 @@ export default function GroupPage() {
         setBusy(true);
         setError('');
         try {
-            const res = await fetch('/api/groups', { method: action ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(invite ? { 'x-group-invite': invite } : {}) }, ...(action ? { body: JSON.stringify(action) } : {}) });
+            const res = await fetch('/api/groups', { signal: AbortSignal.timeout(20000), method: action ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(invite ? { 'x-group-invite': invite } : {}) }, ...(action ? { body: JSON.stringify(action) } : {}) });
             const data = await res.json();
+            if (location.hash.slice(1) !== invite) return;
             if (!res.ok)
                 throw Error(data.code === 'UNAUTHORIZED' ? 'Sign in on the Account page, then return to this link.' : data.code === 'PROFILE_REQUIRED' ? 'Save your delivery preferences on the Account page first.' : data.code === 'NOT_FOUND' ? 'Join this group before viewing it, or check that the invitation has not expired.' : data.code);
             setGroup(data);
             if (data.invite) {
                 setInvite(data.invite);
-                location.hash = data.invite;
+                history.replaceState(null, '', '#' + data.invite);
             }
         }
         catch (e) {
+            if (location.hash.slice(1) !== invite) return;
             setError(e instanceof Error ? e.message : 'Group is unavailable');
         }
         finally {
             setBusy(false);
         }
     }
-    useEffect(() => { if (!group?.order)
-        return; const timer = setInterval(() => void call(), 5000); return () => clearInterval(timer); }, [group?.order?.status, invite]);
+    // Keep background reads separate from user actions. Abort any outstanding
+    // poll when an edit starts so a slow response cannot overwrite a newer cart.
+    const joined = Boolean(group);
+    const status = group?.order?.status;
+    useEffect(() => {
+        if (!invite || !joined || busy || status === 'DELIVERED' || status === 'CANCELLED') return;
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        async function refresh() {
+            try {
+                const res = await fetch('/api/groups', {
+                    headers: { 'x-group-invite': invite },
+                    cache: 'no-store',
+                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
+                });
+                if (res.status === 401 || res.status === 404) {
+                    if (!controller.signal.aborted) {
+                        setGroup(null);
+                        setError('Sign in again or check that your invitation is still valid.');
+                    }
+                    return;
+                }
+                if (res.ok) {
+                    const next: Group = await res.json();
+                    if (!controller.signal.aborted) {
+                        setGroup(current => current?.preview && !next.order &&
+                            next.cart.version === current.cart.version && next.member_count === current.member_count
+                            ? { ...next, preview: current.preview } : next);
+                    }
+                }
+            } catch { /* A transient network failure leaves manual refresh available. */ }
+            if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
+        }
+        timer = setTimeout(refresh, 5000);
+        return () => { controller.abort(); clearTimeout(timer); };
+    }, [invite, joined, busy, status]);
     return <div className="spatial-stage theme-light"><main className="spatial-wrap"><section className="glass-window glass-surface">
   <div className="tile-head"><div><h1>Group order</h1><p>Shared simulated meal · one restaurant · everyone’s diet and allergens enforced</p></div><a href="/">Back to Genie</a></div>
   <p><a href="/account">Account and preferences</a> · Each friend signs in with their own account. Invitations expire after one day. The host’s address is used for delivery; only the host can preview and confirm checkout.</p>

@@ -100,18 +100,18 @@ Open the [live app](https://twiggy-genie-web-blush.vercel.app/) in a private win
 | Guardrails | Diet and allergen checks in the domain layer, hard requested limits and second confirmation above ₹2,000 or the profile budget |
 | Tracking | SSE order status updates and deduplicated chat messages |
 | Voice | Browser speech input and opt-in speech output; availability depends on the browser and OS |
-| Groups | `/group` supports invited members, individual contributions, combined dietary restrictions and host checkout |
+| Groups | `/group` supports invited members, individual contributions, combined dietary restrictions and host checkout. Drafts and active orders refresh every five seconds |
 | Suggestions | City-level weather and time-of-day suggestions; weather falls back gracefully if unavailable |
 
 The catalogue covers Bengaluru, Mumbai, Delhi, Hyderabad, Pune and Chennai. Group orders are tracked on the group page and do not appear in personal history. Google model availability and browser speech support can vary.
 
 ## Testing and evaluations
 
-Twiggy Genie has **96 passing local tests**, successful TypeScript validation and a production build. Five PostgreSQL-only checks were skipped locally. The 15-case adversarial suite covers dietary restrictions, allergen protection, injected descriptions, budgets and confirmation security.
+Twiggy Genie has **103 passing local tests**, successful TypeScript validation and a production build. Five PostgreSQL-only checks were skipped locally. The 15-case adversarial suite covers dietary restrictions, allergen protection, injected descriptions, budgets and confirmation security.
 
-The reproducible end-to-end runner evaluates 25 sample intents and reports task outcomes, constraint violations, tool calls, latency and available token usage. On the previous deployment, it recorded **12/25 literal passes**, **13/25 feasibility-adjusted passes** and **0 detected constraint violations** in the covered checks. Mean latency was 10.7 s and mean tool calls were 2.48 as a lower bound. The run included seven agent failures and four runner/network errors; incomplete telemetry prevented a full cost estimate.
+The 25-intent live run on commit `2ff4b71` used `gemini-3.5-flash-lite`. It recorded **15/25 literal passes**, **19/25 feasibility-adjusted passes** and **0 detected constraint violations** in the covered checks. The adjusted score also credits a safe explanation when the exact request is unavailable. The run included 5 timeouts. Mean latency was 25.6 s and mean tool calls were 3.56 as a lower bound. Reported tokens account for an estimated USD 0.0860. Missing telemetry prevents a full cost estimate.
 
-The latest deployment includes MCP communication, cart-edit recovery and named-dish validation improvements. Targeted live checks of intents 5 and 7 produced one safe alternative and one literal pass. A complete 25-intent evaluation of this deployment remains outstanding, so the earlier results remain the full-run benchmark.
+On the same deployment, 22 live MCP checks passed, including checkout with both SDK versions and the INR 2,000 and 2,001 boundary cases. Two database-only checks were skipped. The local changes to quantity edits, confirmation handling and timeouts need a new deployment before their live impact can be measured.
 
 ### Run the checks
 
@@ -134,8 +134,8 @@ The runner creates synthetic accounts and simulated orders, makes model requests
 
 **Results and evidence**
 
-- [Full evaluation report](evals/results/intents-2026-12-27T17-54-49.404Z.json)
-- [Results summary](evals/results/intents-2026-12-27T17-54-49.404Z.md)
+- [Full evaluation report](evals/results/intents-2026-12-29T20-32-54.832Z.json)
+- [Results summary](evals/results/intents-2026-12-29T20-32-54.832Z.md)
 - [Evaluation and regression log](docs/EVAL_LOG.md)
 
 ## Architecture and limits

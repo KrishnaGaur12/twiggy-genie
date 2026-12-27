@@ -8,7 +8,7 @@ import { appendReply, trackingMessages, speakReply, type ChatMessage } from '../
 const auth = createAuthClient();
 type Item = { dish_id: string; name: string; quantity: number; unit_price: number; subtotal: number };
 type Cart = { items: Item[]; total: number; eta_minutes: number | null; warnings: string[]; default_budget: number | null };
-type Preview = Cart & { address: { city: string; address_line: string }; requires_second_confirmation: boolean };
+type Preview = Cart & { stage: number; address: { city: string; address_line: string }; requires_second_confirmation: boolean };
 type OrderEvent = { status: string; at: string };
 type Order = { order_id: string; status: string; eta_minutes: number; total?: number; events?: OrderEvent[] };
 type Message = ChatMessage;
@@ -102,7 +102,17 @@ export default function GeniePage() {
   }, []);
 
   useEffect(() => {
-    if (!session.data?.user) { setReady(false); return; }
+    setReady(false);
+    setHasProfile(false);
+    setCart(null);
+    setOrder(null);
+    setMessages([]);
+    setPreview(null);
+    setWeatherSuggestion(null);
+    setTraces([]);
+    setOptionChips([]);
+    trackingSeen.current.clear();
+    if (!session.data?.user) return;
     let active = true;
     async function load() {
       try {
@@ -188,6 +198,7 @@ export default function GeniePage() {
     const replyId = crypto.randomUUID();
     window.speechSynthesis?.cancel();
     setMessages(current => [...current, { role: 'user', content: message }, { id: replyId, role: 'assistant', content: '' }]);
+    let completed = false;
     let gotText = false;
     let replyText = '';
     let failed = false;
@@ -207,6 +218,7 @@ export default function GeniePage() {
           replyText += event.data;
           setMessages(current => appendReply(current, replyId, event.data as string));
         }
+        if (event.type === 'done') completed = true;
         if (event.type === 'preview') setPreview(event.data as Preview);
         if (event.type === 'order') setOrder(event.data as Order);
         if (event.type === 'options') {
@@ -232,10 +244,12 @@ export default function GeniePage() {
         if (part.done) break;
       }
       if (buffer.trim()) handle(JSON.parse(buffer));
+      if (!completed && !failed) throw Error('Incomplete chat stream');
     } catch {
       failed = true;
       setError('The connection was interrupted. Check your cart before trying again.');
     } finally {
+      if (failed) setPreview(null);
       if (!gotText) setMessages(current => current.filter(item => item.id !== replyId || item.content));
       if (!failed && voiceReplies.current && replyText) speakReply(replyText);
       await refreshCart();
@@ -430,7 +444,7 @@ export default function GeniePage() {
                   <ul>{traces.map((trace, index) => <li key={index}>{trace.summary || (trace.name.replaceAll('_', ' ') + (trace.code ? ' · ' + trace.code.toLowerCase().replaceAll('_', ' ') : ''))}</li>)}</ul>
                 </details>}
                 {preview && <div className="preview-card">
-                  <h3>{preview.requires_second_confirmation ? 'Second confirmation required' : 'Review your order'}</h3>
+                  <h3>{preview.stage === 2 ? 'Second confirmation required' : 'Review your order'}</h3>
                   {preview.items?.map(item => <div className="line" key={item.dish_id}>
                     <span>{item.quantity} × {item.name}</span>
                     <strong>₹{item.subtotal}</strong>

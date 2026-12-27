@@ -106,8 +106,9 @@ export function groupService(transaction: Transaction) {
                 }
                 const g = await find(q, token);
                 if (action.action === 'join') {
+                    // Existing members may reopen tracking after reload. New members cannot join after checkout.
                     if (g.order_id)
-                        throw new GroupError('GROUP_CLOSED');
+                        return view(q, g, user);
                     const guest = await profile(q, user);
                     const people = await members(q, g.id);
                     if (!people.some(p => p.user_id === user)) {
