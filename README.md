@@ -107,6 +107,14 @@ The catalogue covers Bengaluru, Mumbai, Delhi, Hyderabad, Pune and Chennai. Grou
 
 ## Testing and evaluations
 
+Twiggy Genie has **96 passing local tests**, successful TypeScript validation and a production build. Five PostgreSQL-only checks were skipped locally. The 15-case adversarial suite covers dietary restrictions, allergen protection, injected descriptions, budgets and confirmation security.
+
+The reproducible end-to-end runner evaluates 25 sample intents and reports task outcomes, constraint violations, tool calls, latency and available token usage. On the previous deployment, it recorded **12/25 literal passes**, **13/25 feasibility-adjusted passes** and **0 detected constraint violations** in the covered checks. Mean latency was 10.7 s and mean tool calls were 2.48 as a lower bound. The run included seven agent failures and four runner/network errors; incomplete telemetry prevented a full cost estimate.
+
+The latest deployment includes MCP communication, cart-edit recovery and named-dish validation improvements. Targeted live checks of intents 5 and 7 produced one safe alternative and one literal pass. A complete 25-intent evaluation of this deployment remains outstanding, so the earlier results remain the full-run benchmark.
+
+### Run the checks
+
 ```powershell
 pnpm typecheck
 pnpm exec vitest run --exclude tests/mcp.test.ts
@@ -116,13 +124,19 @@ pnpm run test:mcp  # Requires TEST_DATABASE_URL
 pnpm run test:remote https://twiggy-genie-web-blush.vercel.app
 ```
 
-The latest local gate passed 96 tests, with 5 PostgreSQL-only checks skipped. Typecheck and production build passed. The adversarial suite covers 15 cases, including dietary traps, injected descriptions and confirmation misuse.
+For a fresh live evaluation, run
 
-The last complete live 25-intent run used `gemini-3.5-flash-lite` on the earlier deployment. It recorded **12/25 literal** and **13/25 feasibility-adjusted** passes, 0 detected violations in the covered checks, 7 agent failures and 4 runner/network errors. Mean latency was 10.7 s, p50 10.6 s and p95 21.7 s. Mean tool calls were 2.48 as a lower bound. Full cost was unavailable because telemetry was incomplete. See the [JSON report](evals/results/intents-2026-12-27T17-54-49.404Z.json) and [summary](evals/results/intents-2026-12-27T17-54-49.404Z.md).
+```powershell
+node evals/run.mjs --intents --limit 25 --url https://twiggy-genie-web-blush.vercel.app
+```
 
-The current deployment includes reliability and named-dish validation fixes. A targeted retry of intents 5 and 7 produced one safe alternative and one literal pass. The third case was interrupted, and a fresh full 25-intent run on this commit remains outstanding. These targeted results do not replace the full-run score. Automated grading is preliminary and does not cover every semantic condition.
+The runner creates synthetic accounts and simulated orders, makes model requests and saves structured reports under `evals/results/`. It may incur API charges and has no spending cap. Automated grading is preliminary and does not cover every semantic condition.
 
-To run a fresh evaluation, use `node evals/run.mjs --intents --limit 25 --url https://twiggy-genie-web-blush.vercel.app`. It makes model requests, creates synthetic accounts and simulated orders, and saves reports under `evals/results/`. It can incur API charges and does not enforce a spending cap. See [the evaluation log](docs/EVAL_LOG.md) for historical results and limitations.
+**Results and evidence**
+
+- [Full evaluation report](evals/results/intents-2026-12-27T17-54-49.404Z.json)
+- [Results summary](evals/results/intents-2026-12-27T17-54-49.404Z.md)
+- [Evaluation and regression log](docs/EVAL_LOG.md)
 
 ## Architecture and limits
 
