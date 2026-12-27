@@ -106,11 +106,19 @@ async function runSingleIntent(intent, runIndex) {
   const origin = new URL(base).origin;
   const headers = { origin, 'content-type': 'application/json' };
   const email = `eval-${intent.id}-${runIndex}-${randomUUID().slice(0, 8)}@example.invalid`;
-  const signup = await fetch(base + '/api/auth/sign-up/email', {
-    method: 'POST',
-    headers,
+  // A 429 rejects the signup before account creation. Respect Retry-After;
+  // never replay a signup after a network error or retry chat/order mutations.
+  const signupRequest = () => fetch(base + '/api/auth/sign-up/email', {
+    method: 'POST', headers,
     body: JSON.stringify({ name: 'Eval Runner', email, password: 'EvalPassword123!' })
   });
+  let signup = await signupRequest();
+  if (signup.status === 429) {
+    const retryAfter = signup.headers.get('retry-after');
+    const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 60;
+    await new Promise(resolve => setTimeout(resolve, Math.min(120, Math.max(1, seconds)) * 1000 + 1000));
+    signup = await signupRequest();
+  }
   if (!signup.ok) throw new Error(`Signup failed (${signup.status})`);
   const cookie = signup.headers.get('set-cookie').split(';')[0];
 

@@ -169,7 +169,7 @@ After UI commit `785736f`, Vercel Production is Ready, typecheck and production 
 
 With a deployment that includes the usage-telemetry update, run `node evals/run.mjs --intents --limit 25 --url https://YOUR-DEPLOYMENT`. The runner makes model requests, creates synthetic accounts and simulated orders, and checkpoints each attempt under `evals/results/`. It does **not** enforce a spending cap. Check provider quotas and billing before running. Reports distinguish provider/network failures and label cost unavailable when usage is missing; the dated model prices are estimates, not a bill. Review individual results against the full request (dish, quantity, ETA, diet and allergens) before treating preliminary automated counts as task success.
 
-## Final feature additions — pending deployment
+## Final feature additions
 
 The existing styles, animations and page layout are preserved. The composer has one additional **Voice off/on** control, the cart subtitle links to **Group order**, and weather changes a suggestion in the existing pill row.
 
@@ -181,8 +181,22 @@ The existing styles, animations and page layout are preserved. The composer has 
 
 New local tests exercise real embedded PostgreSQL cart/order/group services. Multi-turn host tests use a scripted model and MCP boundary; they establish quantity edits, same-restaurant swaps, removal, clarification, budget/allergen persistence and confirmation behavior, not a new Gemini end-to-end pass rate.
 
-**Deployment:** the new `packages/db/groups.sql` migration creates `group_orders`, `group_members` and `group_lines`. `db:migrate` includes it. With the maintainer's approval, Vercel Production `MIGRATE_ON_BUILD=1` is temporarily saved for the next push. The default `apps/web` build hook runs migrations after a successful build. After verifying the deployment and a group checkout, restore the flag to `0`. The new features and changed agent require post-push production verification before submission.
+**Deployment:** the new `packages/db/groups.sql` migration creates `group_orders`, `group_members` and `group_lines`. `db:migrate` includes it. With the maintainer's approval, Vercel Production `MIGRATE_ON_BUILD=1` was used for the feature deployment. The default `apps/web` build hook runs migrations after a successful build. The flag was restored to `0` and the same commit was redeployed successfully after live group checkout verification.
 
 **Targeted production retry:** `node evals/run.mjs --intents --ids 3,6,10,16,20,21 --url https://twiggy-genie-web-blush.vercel.app` attempted the six earlier failures on the old deployed version: 2/6 literal, 3/6 feasibility-adjusted, with one agent failure and one network failure. This is a diagnostic subset, not a replacement for the 25-case baseline. Report: `evals/results/intents-2026-12-27T17-27-06.535Z.json`. New host fixes had not been deployed during that retry; do not claim all failed cases are resolved in production.
 
-Final local validation for these additions: **91 tests passed, 5 PostgreSQL-only checks skipped; typecheck and production build passed**. The group address-redaction regression passed separately. Live Gemini verification and audible speech playback for the new code are pending the maintainer push and deployment.
+Final local validation for these additions: **91 tests passed, 5 PostgreSQL-only checks skipped; typecheck and production build passed**. The group address-redaction regression passed separately. The live verification and remaining limitations are recorded below.
+
+## Production verification — a1d02ad
+
+Vercel reported the feature commit Ready. `/api/health` returned OK; a live authenticated group create, item add, preview, simulated checkout and tracking read succeeded, confirming the group tables exist. Weather returned Open-Meteo data. The private browser displayed the new group link and voice toggle, which switched on and off. Audible playback and a two-account invitation were not independently verified. Production `MIGRATE_ON_BUILD` was restored to `0` and the same commit redeployed Ready.
+
+The paced 25-intent production evaluation recorded **12/25 literal**, **13/25 feasibility-adjusted**, and **0 detected constraint violations**. Seven cases returned `AGENT_UNAVAILABLE`, four had runner/network errors, and one other case did not pass the adjusted checks. Mean latency was 10.7 s, p50 10.6 s, p95 21.7 s. Mean tool calls were 2.48 as a lower bound. Usage was incomplete, so the full cost is unknown. Report: `evals/results/intents-2026-12-27T17-54-49.404Z.json`. The live “make it two” edit produced a preview; the subsequent less-spicy edit initially returned `AGENT_UNAVAILABLE`. A single retry produced a preview, explicit confirmation placed the simulated order, and the SSE endpoint returned an order event. These results leave production agent reliability unverified. The earlier baseline remains separate.
+
+## Agent reliability fixes — local verification
+
+Long-running chat turns now use a separate two-connection pool. Token creation and cleanup reuse the checked-out connection, and telemetry failures cannot prevent cleanup. Read-only MCP initialization and calls can retry once for transient failures; cart and checkout mutations are never automatically retried. Rate-limit and authentication errors are not retried. Failure logs contain the stage and numeric HTTP status only.
+
+If the model stops after a successful cart edit, the host attempts a fresh policy-validated preview and still requires explicit confirmation. Numbered, single-dish order requests enforce the requested dish and quantity before preview. Generic and multi-item requests continue through the agent. The parser covers common English forms and does not guarantee arbitrary language understanding.
+
+Local typecheck, production build and regression tests passed. These fixes require a new deployment and a fresh production evaluation. The previous 25-case report remains unchanged and does not measure these fixes. No database migration is required for this change.

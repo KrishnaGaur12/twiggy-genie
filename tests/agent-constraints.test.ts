@@ -39,3 +39,12 @@ test('cart references do not create restaurant restrictions and trailing preview
  expect(mergeConstraints({allergens:[]},'remove it from my cart').restaurantName).toBeUndefined();
  expect(mergeConstraints({allergens:[]},'one dosa from A Cafe and show me a preview.').restaurantName).toBe('a cafe');
 });
+
+test('explicit numbered dish requests persist and quantity edits update the constraint', () => {
+  const first = mergeConstraints({ allergens: [] }, 'order 10 paneer biryanis for the office');
+  expect(first).toMatchObject({ namedDish: 'paneer biryani', namedQuantity: 10 });
+  expect(mergeConstraints(first, 'make it two')).toMatchObject({ namedDish: 'paneer biryani', namedQuantity: 2 });
+  expect(mergeConstraints(first, 'swap it for something less spicy').namedDish).toBeUndefined();
+  expect(mergeConstraints({ allergens: [] }, 'order two spicy veg dishes').namedDish).toBeUndefined();
+  expect(mergeConstraints({ allergens: [] }, 'add one naan').namedDish).toBeUndefined();
+});

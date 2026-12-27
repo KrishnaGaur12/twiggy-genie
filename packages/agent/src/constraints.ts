@@ -5,6 +5,8 @@ export type Constraints = {
   diet?: 'veg' | 'jain';
   restaurantName?: string;
   maxSpice?: number;
+  namedDish?: string;
+  namedQuantity?: number;
 };
 
 const knownAllergens: Record<string, string> = {
@@ -34,6 +36,19 @@ export function mergeConstraints(previous: Constraints, message: string): Constr
   const venue = text.match(/\bfrom\s+([\p{L}\d][\p{L}\d '&-]{1,79})(?=[,.?!]|$)/u)?.[1]?.trim();
   const restaurantName = venue && !/^(?:any|the same|another|here|there|my cart|the cart|your cart|this cart|the menu)\b/.test(venue)
     ? venue.replace(/\s+(?:instead|please|and (?:show|preview|add|order)|for (?:me|two|one))\b.*$/, '').trim() : previous.restaurantName;
+  // Recognize a single explicitly numbered dish. Generic requests and multi-item
+  // phrases remain available to the agent for clarification.
+  const numbered = text.match(/\b(?:order|get me)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+([\p{L}][\p{L} -]{2,65}?)(?=\s+(?:for|from|under|below|within|please|without|with)\b|[,.!?]|$)/u);
+  const phrase = numbered?.[2]?.trim();
+  const named = phrase && !/\b(?:and|or|something|anything|dish|dishes|meal|meals|food|items?|vegetarian|veg|jain|spicy|light|mild)\b/.test(phrase)
+    ? phrase.replace(/s$/, '') : undefined;
+  const numbers: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+  const quantity = numbered ? numbers[numbered[1]] ?? Number(numbered[1]) : undefined;
+  const clearNamed = /\b(?:swap|replace|remove|something else|different dish|order something|order anything)\b/.test(text);
+  const namedDish = named ?? (clearNamed ? undefined : previous.namedDish);
+  const editQuantity = text.match(/\b(?:make it|make them|quantity(?: to| of)?|change (?:it|them) to)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/)?.[1];
+  const namedQuantity = named ? quantity : clearNamed ? undefined : previous.namedDish && editQuantity
+    ? numbers[editQuantity] ?? Number(editQuantity) : previous.namedQuantity;
   const exclusions = new Set(previous.allergens);
   const diet = /\bjain\b/i.test(text) ? 'jain' :
     /\b(?:vegetarian|veg)\b/i.test(text) && !/\bnon[- ]?veg/i.test(text) ? 'veg' : undefined;
@@ -50,6 +65,7 @@ export function mergeConstraints(previous: Constraints, message: string): Constr
     maxEtaMinutes: maxEtaMinutes === undefined ? previous.maxEtaMinutes : Math.min(previous.maxEtaMinutes ?? Infinity, maxEtaMinutes),
     allergens: [...exclusions],
     ...(restaurantName ? { restaurantName } : {}),
+    ...(namedDish ? { namedDish, namedQuantity } : {}),
     ...(previous.maxSpice !== undefined ? { maxSpice: previous.maxSpice } : {}),
     ...(previous.diet === 'jain' || diet === 'jain' ? { diet: 'jain' as const } :
       previous.diet || diet ? { diet: 'veg' as const } : {})

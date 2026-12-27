@@ -6,6 +6,15 @@ import { restrictions } from '../core/src/policy';
 import { searchInput } from '../core/src/search';
 
 let shared: Pool | undefined;
+let chatPool: Pool | undefined;
+
+// Long-running agent turns must not consume the connections used by their HTTP MCP calls.
+export function chatDatabase() {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error('DATABASE_URL required');
+  return chatPool ??= new Pool({ connectionString, max: 2, connectionTimeoutMillis: 5000 });
+}
+
 export function database() {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL required');

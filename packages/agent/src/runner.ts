@@ -41,6 +41,19 @@ function shortError(code: string, message: string): ToolReply {
   return { isError: true, structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] };
 }
 
+// Retry only operations known to be read-only. HTTP authentication and validation errors
+// are permanent for this request. Never use this helper for cart or order mutations.
+async function retryRead<T>(operation: () => Promise<T>): Promise<T> {
+  try { return await operation(); }
+  catch (error) {
+    const status = (error as { statusCode?: number } | null)?.statusCode;
+    const code = (error as { code?: number } | null)?.code;
+    if ((status !== undefined && status < 500 && status !== 408) || typeof code === 'number') throw error;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return operation();
+  }
+}
+
 function readable(reply: ToolReply) {
   return reply.structuredContent ?? { code: 'INTERNAL', message: 'The tool did not return structured data.' };
 }
@@ -95,6 +108,7 @@ function normalizeVenue(name: string) { return name.toLowerCase().replace(/^the\
 
 function allowedDish(dish: Dish, constraints: Constraints) {
   if (dish.orderable === false) return false;
+  if (constraints.namedDish && !constraints.namedDish.split(/\s+/).every(word => dish.name.toLowerCase().includes(word))) return false;
   if (constraints.restaurantName && ![dish.restaurant_name, dish.restaurant_id].some(name => normalizeVenue(name ?? '') === normalizeVenue(constraints.restaurantName!))) return false;
   if (constraints.maxSpice !== undefined && (dish.spice_level === undefined || dish.spice_level > constraints.maxSpice)) return false;
   if (constraints.diet === 'veg' && dish.veg_type !== 'veg') return false;
@@ -143,27 +157,31 @@ export async function runTurn(
   const tokenHash = createHash('sha256').update(token).digest('hex');
   let client: Awaited<ReturnType<typeof createMCPClient>> | undefined;
   let transaction = false;
+  let phase = 'token';
 
   try {
-    const inserted = await pool.query(
+    const inserted = await connection.query(
       "INSERT INTO account_tokens(token_hash,user_id,expires_at) SELECT $2,user_id,now()+interval '5 minutes' FROM user_profiles WHERE user_id=$1 RETURNING user_id",
       [userId, tokenHash]
     );
     if (!inserted.rowCount) throw new Error('PROFILE_REQUIRED');
-    client = await createMCPClient({
+    const connect = () => createMCPClient({
+      initializationOptions: { timeout: 8000 },
       transport: {
         type: 'http',
         url: new URL('/mcp', baseURL).toString(),
-        headers: { Authorization: 'Bearer ' + token }
+        headers: { Authorization: 'Bearer ' + token },
+        terminateSessionOnClose: false
       }
     });
+    // Initialization is read-only. Never replay a tool mutation after an uncertain response.
+    phase = 'mcp_connect';
+    client = await retryRead(connect);
+    phase = 'chat_state';
     const call = async (name: string, args: Record<string, unknown> = {}) => {
       const readOnly = ['search_restaurants', 'get_menu', 'view_cart', 'track_order', 'get_order_history'].includes(name);
-      try { return await client!.callTool({ name, arguments: args }) as ToolReply; }
-      catch (error) {
-        if (!readOnly) throw error;
-        return await client!.callTool({ name, arguments: args }) as ToolReply;
-      }
+      const invoke = () => client!.callTool({ name, arguments: args }) as Promise<ToolReply>;
+      return readOnly ? retryRead(invoke) : invoke();
     };
 
     await connection.query('BEGIN');
@@ -199,6 +217,7 @@ export async function runTurn(
       const confirmationId = openConfirmation(row.pending_confirmation, userId, secret);
       row.pending_confirmation = null;
       row.pending_preview = null;
+      phase = 'checkout';
       const result = await call('place_order', { confirmation_id: confirmationId });
       telemetry.toolCalls += 1;
       telemetry.toolNames.push('place_order');
@@ -245,12 +264,15 @@ export async function runTurn(
     // Any other message requires a fresh preview before a later confirmation.
     row.pending_confirmation = null;
     row.pending_preview = null;
-    const available = await client.tools();
+    phase = 'mcp_tools';
+    const available = await retryRead(() => client!.tools());
+    phase = 'model';
     const allowedNames = ['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
       'update_cart_item', 'preview_order', 'track_order', 'get_order_history'];
     const seen = new Map<string, Dish>();
     let askedQuestion = '';
     let lastSearchEmpty = false;
+    let cartChanged = false;
 
     function remember(data: Record<string, unknown>) {
       const venues = Array.isArray(data.restaurants) ? data.restaurants : [];
@@ -285,6 +307,9 @@ export async function runTurn(
         return shortError('VALIDATION', 'The cart must use the restaurant you requested.');
       }
       const dishes = Array.isArray(menu.dishes) ? menu.dishes as Dish[] : [];
+      if (row.constraints.namedQuantity !== undefined && cart.items.reduce((sum: number, item: { quantity: number }) => sum + item.quantity, 0) !== row.constraints.namedQuantity) {
+        return shortError('VALIDATION', 'The cart quantity must match the requested quantity.');
+      }
       for (const item of cart.items as { dish_id: string }[]) {
         const dish = dishes.find(d => d.dish_id === item.dish_id);
         if (!dish || !allowedDish({ ...dish, restaurant_name: venue?.name, restaurant_id: venue?.id }, row.constraints)) {
@@ -336,6 +361,7 @@ export async function runTurn(
             if (row.constraints.maxEtaMinutes !== undefined) args.max_eta_minutes = Math.min(Number(args.max_eta_minutes ?? Infinity), row.constraints.maxEtaMinutes);
             if (row.constraints.diet) args.veg_only = true;
             if (row.constraints.maxSpice !== undefined) args.max_spice = Math.min(Number(args.max_spice ?? 5), row.constraints.maxSpice);
+            if (row.constraints.namedDish) { delete args.cuisine; args.query = row.constraints.namedDish; }
           }
           if (name === 'add_to_cart') {
             const dish = seen.get(String(args.dish_id));
@@ -371,6 +397,7 @@ export async function runTurn(
           const summary = summarizeTool(name, args, data, result.isError);
           if (name === 'search_restaurants' && !result.isError) lastSearchEmpty = Array.isArray(data.restaurants) && data.restaurants.length === 0;
           if (!result.isError && (name === 'add_to_cart' || name === 'update_cart_item')) {
+            cartChanged = true;
             row.pending_confirmation = null;
             row.pending_preview = null;
           }
@@ -417,7 +444,8 @@ export async function runTurn(
       messages: [...previousMessages, { role: 'user' as const, content: message }],
       tools: modelTools,
       stopWhen: isStepCount(options.maxSteps ?? 12),
-      abortSignal: AbortSignal.timeout(options.timeoutMs ?? 55000)
+      abortSignal: AbortSignal.timeout(Math.max(1000, Math.min(options.timeoutMs ?? 50000,
+        52000 - Math.round(performance.now() - startedAt))))
     });
     let text = '';
     let modelFailed = false;
@@ -429,11 +457,27 @@ export async function runTurn(
     }
     } catch (error) {
       modelFailed = true;
-      // A verified preview or a no-match explanation is still safe to return after a provider interruption.
-      // Never replay tool mutations or place an order automatically.
-      if (!row.pending_confirmation && !lastSearchEmpty) throw error;
+      // Cart writes are committed by MCP independently of the chat transaction. Recover a
+      // fresh, validated preview when the model stops after a successful edit. Never place.
+      if (!row.pending_confirmation && cartChanged) {
+        const blocked = await validateCart();
+        if (!blocked) {
+          const result = await call('preview_order', row.constraints.maxTotal === undefined ? {} : { max_total: row.constraints.maxTotal });
+          const preview = readable(result);
+          if (!result.isError && typeof preview.confirmation_id === 'string') {
+            row.pending_confirmation = sealConfirmation(preview.confirmation_id, userId, secret);
+            const { confirmation_id: _hidden, ...visible } = preview;
+            row.pending_preview = visible;
+            telemetry.previewed = true;
+            telemetry.outcome = 'preview';
+            send('preview', visible);
+          }
+        }
+      }
+      if (!row.pending_confirmation && !lastSearchEmpty && !cartChanged) throw error;
       const fallback = row.pending_confirmation
         ? 'Your verified cart preview is ready. Review it and confirm only if you want to place the order.'
+        : cartChanged ? 'Your cart may have changed. Review it and request a fresh preview before ordering.'
         : 'No safe match is available for all requested filters. I cannot relax your diet or allergens. Try another dish or cuisine.';
       text += (text ? '\n' : '') + fallback;
       send('text', (text === fallback ? '' : '\n') + fallback);
@@ -460,14 +504,20 @@ export async function runTurn(
     transaction = false;
     send('done', {});
   } catch (error) {
+    // Log only the stage and numeric transport status, never request data or credentials.
+    const status = (error as { statusCode?: unknown } | null)?.statusCode;
+    console.warn(JSON.stringify({ event: 'genie_turn_failure', phase,
+      ...(typeof status === 'number' ? { status } : {}) }));
     telemetry.outcome = 'error';
     if (transaction) await connection.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
     telemetry.latencyMs = Math.round(performance.now() - startedAt);
-    options.onTelemetry?.(telemetry);
-    if (client) await client.close().catch(() => {});
-    await pool.query('DELETE FROM account_tokens WHERE token_hash=$1 AND user_id=$2', [tokenHash, userId]).catch(() => {});
+    // Reuse the checked-out connection so cleanup cannot wait for a second pool slot.
+    await connection.query('DELETE FROM account_tokens WHERE token_hash=$1 AND user_id=$2', [tokenHash, userId]).catch(() => {});
     connection.release();
+    if (client) await client.close().catch(() => {});
+    // A disconnected stream must not prevent connection or token cleanup.
+    try { options.onTelemetry?.(telemetry); } catch { /* Telemetry is best-effort. */ }
   }
 }

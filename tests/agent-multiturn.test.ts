@@ -19,7 +19,7 @@ vi.mock('ai', async (original) => ({ ...await original<typeof import('ai')>(), s
 import { runTurn, type TurnTelemetry } from '../packages/agent/src/runner';
 const db = new PGlite();
 const query = async (sql: string, args: unknown[] = []) => { const res = await db.query(sql, args); return { rows: res.rows, rowCount: res.rows.length }; };
-const pool = { query, connect: async () => ({ query, release() { } }) } as unknown as Pool;
+const pool = { query: async () => { throw Error('A second pool connection must not be acquired during a turn'); }, connect: async () => ({ query, release() { } }) } as unknown as Pool;
 const nested: Transaction = async (work) => work(async (sql, args) => (await db.query(sql, args)).rows);
 const carts = cartService(nested), orders = orderService(nested, 1);
 let current = '';
@@ -123,4 +123,56 @@ test('a missing named restaurant cannot be silently replaced by a different venu
     });
     expect((await carts.view(current, profile)).items).toHaveLength(0);
     expect(result.events.some(e => e.type === 'order')).toBe(false);
+});
+
+
+test('interrupted model after a cart edit preserves a validated preview without ordering', async () => {
+    await fresh();
+    bridge.fail = true;
+    const result = await turn('Add a spicy vegetarian dish', async (tools) => {
+        await tools.get_menu.execute({ restaurant_id: venue.id });
+        await tools.add_to_cart.execute({ dish_id: spicy.id, quantity: 1 });
+    });
+    expect(result.events.some(e => e.type === 'preview')).toBe(true);
+    expect(result.events.some(e => e.type === 'order')).toBe(false);
+    await expect(orders.track(current)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect((await turn('yes')).events.some(e => e.type === 'order')).toBe(true);
+});
+
+test('read-only MCP calls retry once but cart writes never replay', async () => {
+    await fresh();
+    const original = bridge.call;
+    let reads = 0, writes = 0;
+    bridge.call = async (input: any) => {
+        if (input.name === 'view_cart' && ++reads === 1) throw Error('transient');
+        if (input.name === 'add_to_cart') { writes++; throw Error('uncertain write'); }
+        return original(input);
+    };
+    try {
+        await expect(turn('Add a dish', async (tools) => {
+            await tools.view_cart.execute({});
+            await tools.get_menu.execute({ restaurant_id: venue.id });
+            await tools.add_to_cart.execute({ dish_id: spicy.id, quantity: 1 });
+        })).rejects.toThrow('uncertain write');
+        expect(reads).toBe(2);
+        expect(writes).toBe(1);
+    } finally { bridge.call = original; }
+});
+
+test('a numbered named order cannot preview a different dish or quantity', async () => {
+    await fresh();
+    const result = await turn('order 10 paneer biryanis for the office', async (tools) => {
+        await tools.get_menu.execute({ restaurant_id: venue.id });
+        expect(await tools.add_to_cart.execute({ dish_id: spicy.id, quantity: 10 })).toMatchObject({ isError: true });
+        expect(await tools.preview_order.execute({})).toMatchObject({ isError: true });
+    });
+    expect(result.events.some(e => e.type === 'preview')).toBe(false);
+    expect((await carts.view(current, profile)).items).toHaveLength(0);
+});
+
+test('a disconnected telemetry consumer cannot prevent turn cleanup', async () => {
+    await fresh();
+    await expect(runTurn(pool, current, 'yes', 'http://localhost:3000', 'test-secret-for-pending-confirmation-12345', () => {}, {
+        onTelemetry: () => { throw Error('stream closed'); }
+    })).resolves.toBeUndefined();
 });

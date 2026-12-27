@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { getAuth } from '../../../lib/auth';
-import { database, allowRequest } from '../../../../../packages/db/tokens';
+import { database, chatDatabase, allowRequest } from '../../../../../packages/db/tokens';
 import { runTurn } from '../../../../../packages/agent/src/runner';
 
 export const runtime = 'nodejs';
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
     async start(controller) {
       const send = (type: string, data: unknown) => controller.enqueue(encoder.encode(JSON.stringify({ type, data }) + '\n'));
       try {
-        await runTurn(pool, session.user.id, input.data.message, origin, secret, send, {
+        await runTurn(chatDatabase(), session.user.id, input.data.message, origin, secret, send, {
           onTelemetry: (usage) => send('usage', { model: usage.model, tool_calls: usage.toolCalls, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, model_called: usage.modelCalled, available: usage.usageAvailable, outcome: usage.outcome })
         });
       } catch (error) {

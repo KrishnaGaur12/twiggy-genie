@@ -60,3 +60,17 @@ The six-case retry on production before these source changes were deployed recor
 The maintainer explicitly approved temporarily enabling MIGRATE_ON_BUILD=1 for the next production push. Vercel confirmed the environment-variable update. Restore it to 0 after the new group migration is verified. No code was committed or pushed by Codex.
 
 Final local gate: 91 tests passed, 5 PostgreSQL-only checks skipped; typecheck and production build passed. The final group address-redaction change also passed all four group tests and typecheck. Existing globals.css, layout.tsx and spatial-motion.tsx have no diff. New source and the group migration remain unpushed. Production verification follows the maintainer push.
+
+## Production verification — a1d02ad
+
+The new deployment was Ready. Live group creation, contribution, preview, simulated checkout and tracking read succeeded; health and weather responded. The private browser voice toggle worked. The migration flag was restored to 0 and a redeployment of the same commit became Ready. Audible playback and a two-account invite were not independently verified.
+
+A paced 25-case run recorded 12/25 literal and 13/25 adjusted passes, with zero detected constraint violations, seven AGENT_UNAVAILABLE and four runner/network errors. The live quantity edit preview succeeded but the less-spicy edit initially returned AGENT_UNAVAILABLE. A single retry produced a preview, explicit confirmation placed the simulated order, and SSE returned an order event. Full cost is unavailable because telemetry was incomplete. See `evals/results/intents-2026-12-27T17-54-49.404Z.json` and its Markdown summary. An earlier parallel attempt hit signup rate limits and was discarded. These results do not establish submission-ready agent reliability.
+
+## Agent reliability fixes — local verification
+
+Long-running chat turns now use a separate two-connection pool. Token creation and cleanup reuse the checked-out connection, and telemetry failures cannot prevent cleanup. Read-only MCP initialization and calls can retry once for transient failures; cart and checkout mutations are never automatically retried. Rate-limit and authentication errors are not retried. Failure logs contain the stage and numeric HTTP status only.
+
+If the model stops after a successful cart edit, the host attempts a fresh policy-validated preview and still requires explicit confirmation. Numbered, single-dish order requests enforce the requested dish and quantity before preview. Generic and multi-item requests continue through the agent. The parser covers common English forms and does not guarantee arbitrary language understanding.
+
+Local typecheck, production build and regression tests passed. These fixes require a new deployment and a fresh production evaluation. The previous 25-case report remains unchanged and does not measure these fixes. No database migration is required for this change.
