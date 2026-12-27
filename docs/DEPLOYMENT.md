@@ -81,3 +81,9 @@ Enable the connection. In a new Agent chat say “Use Twiggy to find a vegetaria
 ## Evidence
 
 Record the public URL, deployed commit, test counts and the two client outcomes in the README after checking them. The SDK contract tests alone do not establish a production Inspector or Cursor order.
+
+## Final shared-group migration and post-push checks
+
+The final feature commit adds `packages/db/groups.sql`; run the updated `db:migrate` or the existing gated Vercel production build hook. With explicit maintainer approval, Production MIGRATE_ON_BUILD is temporarily set to 1 for this push. Do not redeploy the old commit to test the group feature: push the new migration and application together. After deployment, verify the three group tables, exercise an invitation with two separate accounts, and restore MIGRATE_ON_BUILD=0.
+
+Check /api/health, the public page in a private window, group creation/join/contributions/host preview/two-step checkout, tracking messages in chat and opt-in voice playback. Check /api/weather?city=Delhi for a valid response or a graceful unavailable response. Repeat the 25-case evaluation against the newly deployed version; keep the old measured baseline and diagnostic retries separate.

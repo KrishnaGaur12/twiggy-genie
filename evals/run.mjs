@@ -13,7 +13,7 @@ const flagValue = (name, fallback) => {
 if (args.includes('--help') || args.includes('-h')) {
   console.log(`Usage:
   node evals/run.mjs --adversarial
-  node evals/run.mjs --intents [--repeats 1] [--limit 40] [--url http://localhost:3000]`);
+  node evals/run.mjs --intents [--repeats 1] [--limit 40] [--ids 3,6,10] [--url http://localhost:3000]`);
   process.exit(0);
 }
 
@@ -44,7 +44,7 @@ if (!base) {
 const IMPOSSIBLE_EXACT_INTENTS = new Set([
   3, 5, 6, 10, 12, 15, 17, 19, 20, 24, 26, 29, 31, 33, 34, 38, 40
 ]);
-const alternativePattern = /\b(not found|no match|no safe|no\b.*\bavailable|cannot|can't|unable|instead|alternative|other|closest|sorry)\b/i;
+const alternativePattern = /\b(not found|no match|no safe|could(?:n't| not) find|no (?:dishes|restaurants|options)|not available|unavailable|no\b.*\bavailable|cannot|can't|unable|instead|alternative|other|closest|sorry)\b/i;
 
 const scriptedAnswers = {
   4: 'Something spicy South Indian under 300',
@@ -55,7 +55,10 @@ const scriptedAnswers = {
   39: 'Show me a spicy veg dish under 300'
 };
 
-const intents = JSON.parse(await readFile(join('data', 'intents.json'), 'utf8')).slice(0, limit);
+const idsArg = flagValue('--ids', '');
+const selectedIds = idsArg ? new Set(idsArg.split(',').map(Number)) : null;
+if (selectedIds && [...selectedIds].some(id => !Number.isInteger(id) || id < 1 || id > 40)) throw Error('Invalid --ids list');
+const intents = JSON.parse(await readFile(join('data', 'intents.json'), 'utf8')).filter(i => !selectedIds || selectedIds.has(i.id)).slice(0, limit);
 const dishes = JSON.parse(await readFile(join('data', 'dishes.json'), 'utf8'));
 const dishesById = new Map(dishes.map(d => [d.id, d]));
 
@@ -199,7 +202,12 @@ async function runSingleIntent(intent, runIndex) {
       }
     }
 
-    const tracked = await client.callTool({ name: 'track_order', arguments: {} });
+    let tracked;
+    // Only read-only tracking is retried; chat and checkout mutations are never replayed.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { tracked = await client.callTool({ name: 'track_order', arguments: {} }); break; }
+      catch (error) { if (attempt === 1) throw error; }
+    }
     const order = tracked.isError ? null : tracked.structuredContent;
     const violations = checkOrderViolations(order, intent.profile, intent.expect);
     const reasons = [...violations.map(v => 'VIOLATION:' + v)];
@@ -305,7 +313,7 @@ const stamp = new Date().toISOString().replaceAll(':', '-');
 const jsonPath = join('evals', 'results', `intents-${stamp}.json`);
 const mdPath = join('evals', 'results', `intents-${stamp}.md`);
 await writeFile(jsonPath, JSON.stringify({ summary, results }, null, 2));
-await writeFile(mdPath, `# 40-Intent Eval Results (${summary.started_at})
+await writeFile(mdPath, `# ${summary.runs}-Intent Eval Results (${summary.started_at})
 
 - **Target:** ${summary.target}
 - **Model:** \`${summary.model}\`
@@ -314,7 +322,7 @@ await writeFile(mdPath, `# 40-Intent Eval Results (${summary.started_at})
 - **Feasibility-adjusted pass:** ${summary.feasibility_adjusted_pass_count}/${summary.runs}
 - **Constraint violations:** ${summary.constraint_violations}
 - **Mean tool calls:** ${summary.mean_tool_calls}${summary.tool_calls_complete ? "" : " (lower bound: some turns lacked telemetry)"}
-- **Estimated cost (USD):** ${summary.estimated_cost_usd ?? 'unavailable: server did not report token usage'}
+- **Estimated cost (USD):** ${summary.estimated_cost_usd ?? 'unavailable for the full run: some requests have incomplete usage'}
 - **Cost note:** ${summary.pricing_note}
 - **Grading limitation:** Automated checks are preliminary; review each intent against its requested dish, quantity, ETA and constraints before reporting task success.
 - **Latency (mean / p50 / p95):** ${summary.mean_latency_ms} ms / ${summary.p50_latency_ms} ms / ${summary.p95_latency_ms} ms

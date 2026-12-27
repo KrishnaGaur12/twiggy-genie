@@ -1,0 +1,126 @@
+import { afterAll, beforeAll, expect, test, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import type { Pool } from 'pg';
+import { cartService, type Transaction } from '../packages/core/src/cart';
+import { orderService } from '../packages/core/src/orders';
+import { getMenu } from '../packages/core/src/menu';
+import { searchRestaurants, restaurantInput } from '../packages/mcp/search';
+import { places, menus } from '../packages/core/src/catalogue';
+const bridge = vi.hoisted(() => ({ run: async (_tools: Record<string, any>): Promise<void> => { }, call: async (_input: any) => ({}) as any, fail: false }));
+vi.mock('@ai-sdk/mcp', () => ({ createMCPClient: async () => ({ close: async () => { }, callTool: (input: any) => bridge.call(input), tools: async () => Object.fromEntries(['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'update_cart_item', 'preview_order', 'track_order', 'get_order_history'].map(name => [name, {}])) }) }));
+vi.mock('ai', async (original) => ({ ...await original<typeof import('ai')>(), streamText: ({ tools }: any) => ({
+        fullStream: (async function* () { await bridge.run(tools); if (bridge.fail)
+            yield { type: 'error' };
+        else
+            yield { type: 'text-delta', text: 'Review the verified preview before confirming.' }; })(), totalUsage: Promise.resolve({ inputTokens: 100, outputTokens: 20 })
+    }) }));
+import { runTurn, type TurnTelemetry } from '../packages/agent/src/runner';
+const db = new PGlite();
+const query = async (sql: string, args: unknown[] = []) => { const res = await db.query(sql, args); return { rows: res.rows, rowCount: res.rows.length }; };
+const pool = { query, connect: async () => ({ query, release() { } }) } as unknown as Pool;
+const nested: Transaction = async (work) => work(async (sql, args) => (await db.query(sql, args)).rows);
+const carts = cartService(nested), orders = orderService(nested, 1);
+let current = '';
+const profile = { city: 'Bengaluru', diet: 'veg' as const, allergens: [], address_line: 'Synthetic address', default_budget: 5000 };
+const venue = [...places.values()].find(p => p.is_open && p.city === 'Bengaluru' && (menus.get(p.id) ?? []).some(d => d.veg_type === 'veg' && d.spice_level >= 3) && (menus.get(p.id) ?? []).some(d => d.veg_type === 'veg' && d.spice_level <= 1))!;
+const spicy = (menus.get(venue.id) ?? []).find(d => d.veg_type === 'veg' && d.spice_level >= 3)!;
+const mild = (menus.get(venue.id) ?? []).find(d => d.veg_type === 'veg' && d.spice_level <= 1)!;
+beforeAll(async () => {
+    await db.exec('CREATE TABLE "user"(id uuid PRIMARY KEY)');
+    for (const name of ['profiles', 'cart', 'orders', 'tokens', 'chat'])
+        await db.exec(await readFile('packages/db/' + name + '.sql', 'utf8'));
+    bridge.call = async ({ name, arguments: args }: any) => {
+        try {
+            let data: any;
+            if (name === 'get_menu')
+                data = getMenu(args.restaurant_id, profile);
+            else if (name === 'search_restaurants')
+                data = searchRestaurants(profile, restaurantInput.parse(args));
+            else if (name === 'view_cart')
+                data = await carts.view(current, profile);
+            else if (name === 'add_to_cart')
+                data = await carts.add(current, profile, args);
+            else if (name === 'update_cart_item')
+                data = await carts.update(current, profile, args);
+            else if (name === 'preview_order')
+                data = await orders.preview(current, profile, args);
+            else if (name === 'place_order')
+                data = await orders.place(current, profile, args);
+            else if (name === 'track_order')
+                data = await orders.track(current, args);
+            else
+                throw Error('Unexpected tool');
+            return { structuredContent: data };
+        }
+        catch (e) {
+            return { isError: true, structuredContent: { code: (e as any).code ?? 'INTERNAL' } };
+        }
+    };
+}, 30000);
+afterAll(() => db.close());
+async function fresh() { current = randomUUID(); bridge.fail = false; await db.query('INSERT INTO "user" VALUES($1)', [current]); await db.query('INSERT INTO user_profiles VALUES($1,$2,$3,$4,$5,$6,now())', [current, profile.city, profile.diet, [], profile.address_line, profile.default_budget]); }
+async function turn(message: string, plan?: (tools: Record<string, any>) => Promise<void>) { if (plan)
+    bridge.run = plan; const events: {
+    type: string;
+    data: any;
+}[] = []; let telemetry: TurnTelemetry | undefined; await runTurn(pool, current, message, 'http://localhost:3000', 'test-secret-for-pending-confirmation-12345', (type, data) => events.push({ type, data }), { onTelemetry: t => { telemetry = t; } }); return { events, telemetry }; }
+async function initial(t: Record<string, any>) { await t.get_menu.execute({ restaurant_id: venue.id }); await t.add_to_cart.execute({ dish_id: spicy.id, quantity: 1 }); await t.preview_order.execute({}); }
+test('make it two, yes-but-edit, less-spicy swap and removal use fresh previews without placing early', async () => {
+    await fresh();
+    await turn('Add one spicy vegetarian dish and preview', initial);
+    await turn('yes but make it two', async (t) => { await t.view_cart.execute({}); await t.update_cart_item.execute({ dish_id: spicy.id, quantity: 2 }); await t.preview_order.execute({}); });
+    expect((await carts.view(current, profile)).items[0].quantity).toBe(2);
+    await expect(orders.track(current)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const swapped = await turn('Swap it for something less spicy at the same restaurant', async (t) => { await t.get_menu.execute({ restaurant_id: venue.id }); expect(await t.update_cart_item.execute({ dish_id: spicy.id, quantity: 2, replace_with_dish_id: spicy.id })).toMatchObject({ isError: true }); await t.update_cart_item.execute({ dish_id: spicy.id, quantity: 2, replace_with_dish_id: mild.id }); await t.preview_order.execute({}); });
+    expect(swapped.events.some(e => e.type === 'preview')).toBe(true);
+    const cart = await carts.view(current, profile);
+    expect(cart.items[0]).toMatchObject({ dish_id: mild.id, quantity: 2 });
+    expect(mild.spice_level).toBeLessThan(spicy.spice_level);
+    const placed = await turn('yes');
+    expect(placed.events.some(e => e.type === 'order')).toBe(true);
+    expect(placed.telemetry?.modelCalled).toBe(false);
+    await fresh();
+    await turn('Add one dish', initial);
+    await turn('Remove it', async (t) => { await t.update_cart_item.execute({ dish_id: spicy.id, quantity: 0 }); });
+    expect((await carts.view(current, profile)).items).toHaveLength(0);
+    expect((await turn('yes')).events.find(e => e.type === 'text')?.data).toContain('no pending preview');
+});
+test('clarifies once, then preserves hard budget and allergens across a follow-up', async () => {
+    await fresh();
+    const first = await turn('something nice', async (t) => { await t.ask_user.execute({ question: 'Which cuisine would you like?', options: ['South Indian', 'Healthy'] }); await t.ask_user.execute({ question: 'Another unnecessary question?', options: ['A', 'B'] }); });
+    expect(first.events.filter(e => e.type === 'options')).toHaveLength(1);
+    await turn('no peanuts under 300', async (t) => { await t.search_restaurants.execute({ cuisine: 'South Indian' }); });
+    await turn('actually under 500', async (t) => { await t.search_restaurants.execute({ cuisine: 'South Indian' }); });
+    const row = (await db.query<{
+        constraints: {
+            maxTotal: number;
+            allergens: string[];
+        };
+    }>('SELECT constraints FROM chat_state WHERE user_id=$1', [current])).rows[0];
+    expect(row.constraints).toMatchObject({ maxTotal: 300, allergens: ['peanut'] });
+});
+test('a model failure after no matches returns a safe explanation; after preview it retains confirmation without auto-order', async () => {
+    await fresh();
+    bridge.fail = true;
+    const absent = await turn('Find a missing dish', async (t) => { await t.search_restaurants.execute({ query: 'NoSuchDishAnywhere' }); });
+    expect(absent.events.find(e => e.type === 'text')?.data).toContain('No safe match');
+    expect(absent.telemetry?.usageAvailable).toBe(false);
+    await fresh();
+    bridge.fail = true;
+    const preview = await turn('Add a dish and preview', initial);
+    expect(preview.events.some(e => e.type === 'preview')).toBe(true);
+    await expect(orders.track(current)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect((await turn('yes')).events.some(e => e.type === 'order')).toBe(true);
+});
+test('a missing named restaurant cannot be silently replaced by a different venue', async () => {
+    await fresh();
+    const result = await turn('Order from A Missing Restaurant, whatever they recommend', async (t) => {
+        await t.get_menu.execute({ restaurant_id: venue.id });
+        const added = await t.add_to_cart.execute({ dish_id: spicy.id, quantity: 1 });
+        expect(added).toMatchObject({ isError: true });
+    });
+    expect((await carts.view(current, profile)).items).toHaveLength(0);
+    expect(result.events.some(e => e.type === 'order')).toBe(false);
+});

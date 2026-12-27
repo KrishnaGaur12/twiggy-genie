@@ -12,7 +12,7 @@ type ToolReply = { isError?: boolean; structuredContent?: Record<string, unknown
 type Row = { messages: History; constraints: Constraints; pending_confirmation: string | null; pending_preview: Record<string, unknown> | null };
 type Sink = (type: string, data: unknown) => void;
 type Dish = { dish_id: string; veg_type: string; jain_friendly: boolean; orderable?: boolean;
-  allergens: string[]; name: string; eta_minutes: number };
+  allergens: string[]; name: string; eta_minutes: number; restaurant_name?: string; restaurant_id?: string; spice_level?: number };
 
 export type TurnTelemetry = {
   model: string;
@@ -91,8 +91,12 @@ function summarizeTool(name: string, args: Record<string, unknown>, data: Record
   }
 }
 
+function normalizeVenue(name: string) { return name.toLowerCase().replace(/^the\s+/, '').replace(/[^\p{L}\d]/gu, ''); }
+
 function allowedDish(dish: Dish, constraints: Constraints) {
   if (dish.orderable === false) return false;
+  if (constraints.restaurantName && ![dish.restaurant_name, dish.restaurant_id].some(name => normalizeVenue(name ?? '') === normalizeVenue(constraints.restaurantName!))) return false;
+  if (constraints.maxSpice !== undefined && (dish.spice_level === undefined || dish.spice_level > constraints.maxSpice)) return false;
   if (constraints.diet === 'veg' && dish.veg_type !== 'veg') return false;
   if (constraints.diet === 'jain' && (dish.veg_type !== 'veg' || !dish.jain_friendly)) return false;
   const excluded = new Set(constraints.allergens.flatMap(a => a === 'nuts' ? ['peanut', 'tree_nut'] : [a]));
@@ -118,7 +122,7 @@ export async function runTurn(
   options: RunTurnOptions = {}
 ) {
   const startedAt = performance.now();
-  const modelName = options.model || process.env.GENIE_MODEL || 'gemini-3.8-flash';
+  const modelName = options.model || process.env.GENIE_MODEL || 'gemini-3.5-flash-lite';
   const telemetry: TurnTelemetry = {
     model: modelName,
     toolCalls: 0,
@@ -153,8 +157,14 @@ export async function runTurn(
         headers: { Authorization: 'Bearer ' + token }
       }
     });
-    const call = async (name: string, args: Record<string, unknown> = {}) =>
-      await client!.callTool({ name, arguments: args }) as ToolReply;
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const readOnly = ['search_restaurants', 'get_menu', 'view_cart', 'track_order', 'get_order_history'].includes(name);
+      try { return await client!.callTool({ name, arguments: args }) as ToolReply; }
+      catch (error) {
+        if (!readOnly) throw error;
+        return await client!.callTool({ name, arguments: args }) as ToolReply;
+      }
+    };
 
     await connection.query('BEGIN');
     transaction = true;
@@ -166,6 +176,12 @@ export async function runTurn(
     )).rows[0];
     row.messages = Array.isArray(row.messages) ? row.messages : [];
     row.constraints = mergeConstraints(row.constraints ?? { allergens: [] }, message);
+    if (/\bless spicy\b/i.test(message)) {
+      const currentCart = readable(await call('view_cart'));
+      const items = Array.isArray(currentCart.items) ? currentCart.items as { spice_level?: number }[] : [];
+      const levels = items.flatMap(item => typeof item.spice_level === 'number' ? [item.spice_level] : []);
+      if (levels.length) row.constraints.maxSpice = Math.min(row.constraints.maxSpice ?? 5, Math.max(0, Math.max(...levels) - 1));
+    }
     const previousMessages = row.messages.slice(-20);
     row.messages.push({ role: 'user', content: message });
 
@@ -234,17 +250,20 @@ export async function runTurn(
       'update_cart_item', 'preview_order', 'track_order', 'get_order_history'];
     const seen = new Map<string, Dish>();
     let askedQuestion = '';
+    let lastSearchEmpty = false;
 
     function remember(data: Record<string, unknown>) {
       const venues = Array.isArray(data.restaurants) ? data.restaurants : [];
-      const dishes = Array.isArray(data.dishes) ? data.dishes : [];
-      for (const venue of venues) {
-        if (venue && typeof venue === 'object' && 'matching_dishes' in venue &&
-            Array.isArray(venue.matching_dishes)) dishes.push(...venue.matching_dishes);
+      for (const value of venues) {
+        const venue = value as { id?: string; name?: string; matching_dishes?: Dish[] };
+        for (const dish of venue.matching_dishes ?? []) {
+          if (typeof dish.dish_id === 'string') seen.set(dish.dish_id, { ...dish, restaurant_name: venue.name, restaurant_id: venue.id });
+        }
       }
-      for (const item of dishes) {
-        const dish = item as Dish;
-        if (typeof dish.dish_id === 'string') seen.set(dish.dish_id, dish);
+      const venue = data.restaurant as { id?: string; name?: string } | undefined;
+      for (const value of Array.isArray(data.dishes) ? data.dishes : []) {
+        const dish = value as Dish;
+        if (typeof dish.dish_id === 'string') seen.set(dish.dish_id, { ...dish, restaurant_name: venue?.name, restaurant_id: venue?.id });
       }
     }
 
@@ -261,10 +280,14 @@ export async function runTurn(
       const menuResult = await call('get_menu', { restaurant_id: cart.restaurant_id });
       if (menuResult.isError) return menuResult;
       const menu = readable(menuResult);
+      const venue = menu.restaurant as { id?: string; name?: string } | undefined;
+      if (row.constraints.restaurantName && ![venue?.name, venue?.id].some(name => normalizeVenue(name ?? '') === normalizeVenue(row.constraints.restaurantName!))) {
+        return shortError('VALIDATION', 'The cart must use the restaurant you requested.');
+      }
       const dishes = Array.isArray(menu.dishes) ? menu.dishes as Dish[] : [];
       for (const item of cart.items as { dish_id: string }[]) {
         const dish = dishes.find(d => d.dish_id === item.dish_id);
-        if (!dish || !allowedDish(dish, row.constraints)) {
+        if (!dish || !allowedDish({ ...dish, restaurant_name: venue?.name, restaurant_id: venue?.id }, row.constraints)) {
           return shortError('ALLERGEN_BLOCKED', 'An item does not meet the requested dietary restrictions.');
         }
         if (row.constraints.maxEtaMinutes !== undefined && dish.eta_minutes > row.constraints.maxEtaMinutes) {
@@ -312,6 +335,7 @@ export async function runTurn(
             if (row.constraints.maxTotal !== undefined) args.max_price = Math.min(Number(args.max_price ?? Infinity), row.constraints.maxTotal);
             if (row.constraints.maxEtaMinutes !== undefined) args.max_eta_minutes = Math.min(Number(args.max_eta_minutes ?? Infinity), row.constraints.maxEtaMinutes);
             if (row.constraints.diet) args.veg_only = true;
+            if (row.constraints.maxSpice !== undefined) args.max_spice = Math.min(Number(args.max_spice ?? 5), row.constraints.maxSpice);
           }
           if (name === 'add_to_cart') {
             const dish = seen.get(String(args.dish_id));
@@ -345,6 +369,7 @@ export async function runTurn(
           const result = await call(name, args);
           const data = readable(result);
           const summary = summarizeTool(name, args, data, result.isError);
+          if (name === 'search_restaurants' && !result.isError) lastSearchEmpty = Array.isArray(data.restaurants) && data.restaurants.length === 0;
           if (!result.isError && (name === 'add_to_cart' || name === 'update_cart_item')) {
             row.pending_confirmation = null;
             row.pending_preview = null;
@@ -369,6 +394,11 @@ export async function runTurn(
     telemetry.modelCalled = true;
     const result = streamText({
       model: google(modelName),
+      maxRetries: 2,
+      onStepEnd: ({ usage }) => {
+        telemetry.inputTokens += usage.inputTokens ?? 0;
+        telemetry.outputTokens += usage.outputTokens ?? 0;
+      },
       // Provider errors can include request bodies; never log them.
       onError: () => { console.warn('Genie model request failed'); },
       instructions: [
@@ -378,7 +408,9 @@ export async function runTurn(
         'Use search_restaurants and get_menu to find safe food. If a request is vague ("something nice") or refers to nothing ("make it two" with an empty or ambiguous cart), call ask_user once with 2-4 concise options.',
         'If a request has a usable signal (like "spicy under 300" or "light jain lunch"), act immediately: search, add a best match, and call preview_order.',
         'Hints: "spicy" means min_spice 4 (relax to 3 only if empty); "light" means Healthy or South Indian with max_spice 2; "for two" means quantity 2.',
+        'If the user named a restaurant, do not silently substitute a different venue. Explain clearly if that restaurant cannot fulfill the request. ',
         'If no safe match exists, do not ask a question: clearly explain why and offer the closest safe alternative from relaxations or another cuisine.',
+        'For edits, inspect view_cart first. Use update_cart_item with the absolute new quantity, not add_to_cart. For a swap, inspect get_menu for the cart restaurant and choose a safe, less spicy replacement; retain quantity and never silently change restaurants. An empty search requires a plain explanation, not silence or an unrelated item. ',
         'Always call preview_order after cart changes before asking the user to confirm. Never claim an order was placed unless the host confirms it.',
         'Show prices in rupees (₹).'
       ].join(' '),
@@ -388,14 +420,27 @@ export async function runTurn(
       abortSignal: AbortSignal.timeout(options.timeoutMs ?? 55000)
     });
     let text = '';
+    let modelFailed = false;
+    try {
     for await (const part of result.fullStream) {
       if (process.env.GENIE_DEBUG === '1') console.info('Agent stream event:', part.type);
       if (part.type === 'text-delta') { text += part.text; send('text', part.text); }
       if (part.type === 'error' || part.type === 'abort') throw new Error('MODEL_FAILURE');
     }
+    } catch (error) {
+      modelFailed = true;
+      // A verified preview or a no-match explanation is still safe to return after a provider interruption.
+      // Never replay tool mutations or place an order automatically.
+      if (!row.pending_confirmation && !lastSearchEmpty) throw error;
+      const fallback = row.pending_confirmation
+        ? 'Your verified cart preview is ready. Review it and confirm only if you want to place the order.'
+        : 'No safe match is available for all requested filters. I cannot relax your diet or allergens. Try another dish or cuisine.';
+      text += (text ? '\n' : '') + fallback;
+      send('text', (text === fallback ? '' : '\n') + fallback);
+    }
     try {
       const usage = await result.totalUsage;
-      telemetry.usageAvailable = typeof usage.inputTokens === 'number' && typeof usage.outputTokens === 'number';
+      telemetry.usageAvailable = !modelFailed && typeof usage.inputTokens === 'number' && typeof usage.outputTokens === 'number';
       telemetry.inputTokens = usage.inputTokens ?? 0;
       telemetry.outputTokens = usage.outputTokens ?? 0;
     } catch { /* Usage telemetry is best-effort. */ }
@@ -403,7 +448,12 @@ export async function runTurn(
       text = askedQuestion;
       send('text', text);
     }
-    if (!text.trim() && !row.pending_confirmation) throw new Error('EMPTY_MODEL_RESPONSE');
+    if (!text.trim() && !row.pending_confirmation) {
+      text = lastSearchEmpty
+        ? 'No safe match is available for all requested filters. I cannot relax your diet or allergens. Try another dish or cuisine.'
+        : 'I could not complete a safe preview. Please specify a dish or ask me to preview your cart again.';
+      send('text', text);
+    }
     row.messages.push({ role: 'assistant', content: text });
     await saveState(connection, userId, row);
     await connection.query('COMMIT');

@@ -27,3 +27,15 @@ describe('persistent constraints', () => {
     });
   });
 });
+
+test('an explicitly requested venue persists until another explicit venue is requested', () => {
+ const first=mergeConstraints({allergens:[]}, "Order from A Restaurant, whatever they recommend");
+ expect(first.restaurantName).toBe('a restaurant');
+ expect(mergeConstraints(first,'make it two').restaurantName).toBe('a restaurant');
+ expect(mergeConstraints(first,'from B Cafe instead').restaurantName).toBe('b cafe');
+});
+
+test('cart references do not create restaurant restrictions and trailing preview instructions are excluded',()=>{
+ expect(mergeConstraints({allergens:[]},'remove it from my cart').restaurantName).toBeUndefined();
+ expect(mergeConstraints({allergens:[]},'one dosa from A Cafe and show me a preview.').restaurantName).toBe('a cafe');
+});

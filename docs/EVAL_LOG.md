@@ -29,3 +29,34 @@ Also completed the scripted-user 40-intent runner (`evals/run.mjs --intents`), m
 The first full attempt stopped after two cases because a network connection reset, before a report was written. A checkpointed retry attempted 25 cases: 17 had no reported runner or agent error, four had `AGENT_UNAVAILABLE`, and four had runner/network errors. The old scorer marked intent 6 successful despite an unrelated chocolate brownie for a request naming a missing restaurant. Its task-success and feasibility-adjusted counts are invalid and must not be presented as measured success. The production deployment did not provide model token usage, so cost is unavailable. See README for measured latency and tool-event limitations.
 
 After this run, the local runner was changed to reject missing outcomes and known unavailable literal requests, check selected explicit dish/quantity/spice/ETA requirements, checkpoint errors, and mark missing usage. The app now emits per-turn aggregate model usage and tool counts, and suppresses provider error bodies from logs. These changes need deployment and a fresh end-to-end run; the estimates use the plan's dated model prices, not actual billing.
+
+## Corrected production run, 27 December 2026
+
+Production deployment `ccc633a` was Ready in Vercel before this run began at 13:02:38 UTC. All 25 cases completed by 13:12:37 UTC. Preliminary literal score: 17/25; feasibility-adjusted: 19/25. Agent/provider failures: 3 and 16; network/runner failures: 6 and 21; other unsuccessful adjusted cases: 10 and 20. The full raw outcome report is retained without credentials or street addresses.
+
+Reported usage: 310,953 input and 3,880 output tokens. At Google's published Standard Flash Lite rates checked on 27 December, that portion estimates to $0.1029859. Full cost is unavailable because failed requests have incomplete usage; actual billing was not inspected. Mean / p50 / p95 latency: 22,314 / 15,682 / 73,658 ms. Tool mean 4.56 is a lower bound. No violation was detected by the limited automated checker; that is not an exhaustive safety claim.
+
+Private Brave window: anonymous homepage and sign-in page loaded without Vercel login. A separate synthetic account signed in by email, loaded its Delhi vegetarian/peanut-exclusion profile and completed a model search with a Pav Bhaji preview for INR 92. This is separate from the earlier successful Google login and simulated checkout. No Google authentication was repeated in the private window.
+
+The maintainer subsequently committed UI changes (`785736f`). No UI source was overwritten while publishing these results. Full 40 × 3 runs, model comparison and comprehensive semantic review remain uncompleted plan gates.
+
+## Final validation after UI commit 785736f
+
+- Vercel shows `785736f` Ready as the current Production deployment.
+- Typecheck and production build pass.
+- Local regression suite: 78 passed; 5 PostgreSQL-only tests skipped. This includes the 15-case deterministic adversarial suite.
+- Live MCP suite: 21 passed, 2 production-inapplicable database-mutating cases skipped, and 1 connection reset on `direct dietary trap: eggetarian`. That exact case passed in a targeted retry without changing assertions. This is 22 applicable checks verified across the run and retry, not a claim of one uninterrupted green run.
+- Private Brave session: an old preview was safely rejected after its expiry. Requested a fresh preview of the existing cart, explicitly confirmed the INR 92 simulated order, observed PLACED with empty cart and live tracker, then clicked Cancel Order and observed CANCELLED. No real order or payment was sent.
+- Google OAuth was verified earlier with the user's allowed test account. Private-window coverage used email authentication. Google remains in OAuth testing mode.
+
+Remaining limitations are the reported provider/network failures, incomplete full-run cost, partial semantic grading and the uncompleted 40 × 3/model-comparison plan gates. These must remain visible in submission claims.
+
+## Final requested features and agent regressions (working tree)
+
+Added voice output, deduplicated tracking bubbles, optional city weather suggestions and authenticated shared group drafts/checkout without changing the existing CSS or animations. Embedded PostgreSQL tests cover group-member safety, own-line edits, host-only checkout, stale previews and separate above-budget approval. Scripted-model host integration checks quantity changes, yes-but-edit, less-spicy swaps, removal, exactly one clarification, persistent constraints, no-match failures and preview retention after provider interruption. These are local regression checks, not live Gemini completion scores.
+
+The six-case retry on production before these source changes were deployed recorded 2/6 literal and 3/6 adjusted passes: intent 3 and 21 passed; 20 safely reported an unavailable request; 6 still substituted another restaurant; 16 returned AGENT_UNAVAILABLE; 10 had a runner/network failure. No baseline rows were replaced by these retries. The named-restaurant host restriction and no-match/provider fallback have local regression coverage and still require production re-evaluation after the push.
+
+The maintainer explicitly approved temporarily enabling MIGRATE_ON_BUILD=1 for the next production push. Vercel confirmed the environment-variable update. Restore it to 0 after the new group migration is verified. No code was committed or pushed by Codex.
+
+Final local gate: 91 tests passed, 5 PostgreSQL-only checks skipped; typecheck and production build passed. The final group address-redaction change also passed all four group tests and typecheck. Existing globals.css, layout.tsx and spatial-motion.tsx have no diff. New source and the group migration remain unpushed. Production verification follows the maintainer push.

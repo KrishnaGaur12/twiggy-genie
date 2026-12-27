@@ -89,7 +89,7 @@ Personal accounts can copy pre-filled Cursor and Claude Desktop configs directly
 
 Open the live app in a private browser window and choose **Create an account** on `/account`; use a unique email and a password of at least eight characters. Email signup does not require a shared test password. Save a fictional delivery address and a supported city before using Genie. Google sign-in is configured but Google OAuth is in testing mode and is limited to approved test users. Each account has its own cart and orders. These are simulated orders; no actual food or payment is involved.
 
-The available catalogue cities are Bengaluru, Mumbai, Delhi, Hyderabad, Pune and Chennai. Web chat streams responses, displays a tool trace, and shows a cart, preview and separate confirmation. The tracker receives SSE status updates in its panel; updates are not inserted as chat messages. Voice input and Hinglish support exist; voice output, shared group orders and weather suggestions are not implemented. Model availability can change, and a provider outage can cause a chat request to fail.
+The available catalogue cities are Bengaluru, Mumbai, Delhi, Hyderabad, Pune and Chennai. Web chat streams responses, displays a tool trace, and shows a cart, preview and separate confirmation. The deployed tracker receives SSE status updates in its panel. The current working tree additionally inserts deduplicated status messages into chat, adds opt-in browser speech output, shared group orders and weather suggestions; these additions require the next push and deployment before claiming they work live. Model availability can change, and a provider outage can cause a chat request to fail.
 
 Production currently selects `gemini-3.5-flash-lite` through `GENIE_MODEL`. The original `gemini-3.8-flash` returned a provider 503 during a live test; the replacement completed a live search, preview, confirmation and simulated cancellation. There has not yet been a full comparative evaluation of both models.
 
@@ -120,14 +120,32 @@ pnpm run test:remote https://twiggy-genie-web-blush.vercel.app # Live MCP smoke 
 | Policy matrix (3,000 × 4 × 7 = 84,000 checks) | Passing | Independent oracle comparison |
 | Cart, orders, simulator, constraints, graders | Passing | Embedded PGlite + unit tests |
 | Adversarial suite (15 cases, no LLM) | Passing | Allergens, diet traps, ₹2,000/₹2,001, 8 injected descriptions, confirmation replay/cross-user/tamper |
-| Live production MCP suite | 22 passing | 2 DB-mutating tests skipped on prod; Inspector + SDK v1/v2 verified |
-| End-to-end LLM eval | In progress; see evaluation log | Runner uses synthetic accounts and simulated orders; automated grading is preliminary and requires manual review. |
+| Live production MCP suite | 22 applicable checks verified | Latest run: 21 passed + one ECONNRESET case passed on targeted retry; 2 DB-mutating cases skipped on prod |
+| End-to-end LLM eval | 25 attempts completed; preliminary results below | Runner uses synthetic accounts and simulated orders; automated grading is preliminary and requires manual review. |
 
-### Live evaluation: 27 December 2026 (diagnostic)
+### Live evaluation: 27 December 2026
 
-We attempted 25 sample intents against the deployed Flash Lite model using synthetic users and simulated orders. Seventeen attempts returned without a reported runner or agent error; four returned `AGENT_UNAVAILABLE`, and four encountered runner/network errors. Twelve attempts recorded a placed order and 13 recorded a preview. The mean tool-event count was 3.28 per attempt; it is a **lower bound** because the old deployment did not emit complete host-tool telemetry. Mean latency among the 21 attempts with measured latency was 19,153 ms (p50 12,818 ms; p95 60,239 ms); the four network-error attempts did not retain timing. Cost is **unavailable** because that deployment did not emit token usage.
+The corrected runner attempted the first 25 supplied intents once against production using `gemini-3.5-flash-lite` and synthetic accounts. This run followed deployment of commit `ccc633a`; subsequent UI changes are tested separately. The JSON and Markdown reports are in `evals/results/intents-2026-12-27T13-12-37.371Z.*`.
 
-**This is not a valid task-success score.** The runner version used for this diagnostic pass could count an unrelated alternative as a literal success: intent 6 requested a restaurant missing from the catalogue, but placed a chocolate brownie and was marked successful. It also lacked complete per-turn usage and timing. The original machine report is retained for transparency with a warning. Subsequent local changes add checks and usage telemetry, but they have not yet been deployed or evaluated. Re-run at least 25 intents after deploying, inspect each outcome, and publish verified task success and cost before claiming the eval requirement is complete. No violation was detected by this limited checker; that is not evidence of zero violations across all constraints.
+| Measurement | Result |
+| --- | --- |
+| Preliminary literal pass | 17/25 (68%) |
+| Preliminary feasibility-adjusted pass | 19/25 (76%) |
+| Provider/agent failures | 2 (intents 3, 16) |
+| Runner/network failures | 2 (intents 6, 21) |
+| Other adjusted failures | 2 (intents 10, 20) |
+| Detected constraint violations | 0 in the checker's covered constraints |
+| Mean latency / p50 / p95 | 22,314 / 15,682 / 73,658 ms |
+| Mean tool calls | 4.56, lower bound because network failures lost telemetry |
+| Reported input / output tokens | 310,953 / 3,880 |
+| Estimated cost for reported usage | $0.102986; partial coverage only |
+| Full run cost / actual bill | Unavailable / unverified |
+
+Usage telemetry is now live. The partial cost uses Google's published Standard paid rates of $0.30 input and $2.50 output per million tokens, checked on 27 December 2026 ([source](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)). Failed requests may incur usage missing from the report; this is not a full cost total, spending cap or actual bill. Cached-token discounts and billing may differ.
+
+These are **preliminary automated scores**, not a complete semantic review. The scorer checks selected dishes, quantities, spice, ETA, stored-profile safety, and expected outcomes; it does not fully grade every natural-language requirement or scripted follow-up. For example, clarification cases grade the question rather than every condition of a later scripted choice. Do not claim universal zero violations. This completes a 25-case measured run, not the plan's 40 intents × 3 repetitions or a model comparison. Provider/network reliability and unsuccessful intents remain documented limitations.
+
+Earlier reports from 12:52 UTC are retained as invalid diagnostic scores because the old scorer could count unrelated alternatives as literal success. They must not be used as submission success numbers.
 
 ### Feasibility Note on `data/intents.json`
 17 of the 40 sample intents (`3, 5, 6, 10, 12, 15, 17, 19, 20, 24, 26, 29, 31, 33, 34, 38, 40`) cannot be satisfied literally against open restaurants in the supplied dataset (missing restaurant `"Spice House 7"`, no chicken/paneer biryani in Pune/Delhi, soy in Chinese dishes, allergen-is-dish requests). `evals/graders.ts` reports both **literal** and **feasibility-adjusted** success rates so impossible requests are scored transparently.
@@ -143,6 +161,28 @@ We attempted 25 sample intents against the deployed Flash Lite model using synth
 - **External MCP clients**: The server proves preview, version, expiry, and single use, but cannot independently verify human approval outside Genie.
 - **Simulator speed**: Controlled via `SIM_SPEED` (default `1`: `ACCEPTED` 15s, `PREPARING` 60s, `OUT_FOR_DELIVERY` 120s, `DELIVERED` 210s).
 
+### Latest submission smoke check
+
+After UI commit `785736f`, Vercel Production is Ready, typecheck and production build pass, and local tests report 78 passing with 5 PostgreSQL-only skips. A fresh private Brave window loaded publicly, signed in with a synthetic email account, searched and previewed a vegetarian peanut-excluded dish, explicitly placed the INR 92 simulated order, showed the empty cart and live PLACED tracker, and cancelled to CANCELLED. An expired preview was rejected before the fresh preview was requested. Earlier Google sign-in worked for an approved OAuth test user. See `docs/EVAL_LOG.md` for exact scope and remaining limitations.
+
 ### Running the intent evaluation
 
 With a deployment that includes the usage-telemetry update, run `node evals/run.mjs --intents --limit 25 --url https://YOUR-DEPLOYMENT`. The runner makes model requests, creates synthetic accounts and simulated orders, and checkpoints each attempt under `evals/results/`. It does **not** enforce a spending cap. Check provider quotas and billing before running. Reports distinguish provider/network failures and label cost unavailable when usage is missing; the dated model prices are estimates, not a bill. Review individual results against the full request (dish, quantity, ETA, diet and allergens) before treating preliminary automated counts as task success.
+
+## Final feature additions — pending deployment
+
+The existing styles, animations and page layout are preserved. The composer has one additional **Voice off/on** control, the cart subtitle links to **Group order**, and weather changes a suggestion in the existing pill row.
+
+- **Tracking in chat:** SSE and polling updates append one chat bubble per order/status. Reconnects do not duplicate messages. Model deltas target their own message ID so simultaneous tracking updates cannot corrupt a streaming reply. These status bubbles are local to the open page; reconnecting reconstructs them from the order timeline.
+- **Speech output:** enable Voice on to read the latest reply and subsequent completed replies. A voice-input transcript also enables spoken replies. Voice off, a new request or microphone activation cancels speech. Input still goes into the composer for review; speaking “yes” does not submit or order by itself. Browser/OS voice availability varies; synthesized speech was verified with a mocked browser engine, not an audible production recording. [Browser API](https://developer.mozilla.org/en-US/docs/Web/API/SpeechSynthesis/speak).
+- **Weather:** the city-level `/api/weather` endpoint reads temperature and precipitation from [Open-Meteo](https://open-meteo.com/en/docs), caches for 15 minutes and falls back to time-of-day suggestions on failure. Only fixed city coordinates are sent, never account details or an address. Weather is an optional suggestion; ordinary menu and safety checks still apply.
+- **Shared groups:** open `/group`, choose an open restaurant and create a group. Copy the invitation link to friends. Each friend signs in separately, saves preferences, opens the link and joins. Invitations expire in 24 hours, support up to 12 members and are stored only as hashes. Each member edits only their own contribution. Shared food must satisfy the intersection of all participants' diets and all their allergens; an incompatible join is rejected. Refresh retrieves friends' changes. Only the host sees the delivery preview and confirms checkout; high totals require a second confirmation. Group orders use an isolated group cart, preserve personal carts and show their own status on the group page. They are not inserted into personal order history.
+- **Agent fixes:** named restaurants are enforced in code; a model cannot silently substitute another venue. Less-spicy replacements must satisfy a code-enforced ceiling below the previous cart's maximum spice. Read-only MCP requests may retry once; mutations and checkout are never replayed. Safe no-match explanations or already verified previews survive a later model interruption. Completed-step usage is retained when possible, with incomplete cost still labelled incomplete.
+
+New local tests exercise real embedded PostgreSQL cart/order/group services. Multi-turn host tests use a scripted model and MCP boundary; they establish quantity edits, same-restaurant swaps, removal, clarification, budget/allergen persistence and confirmation behavior, not a new Gemini end-to-end pass rate.
+
+**Deployment:** the new `packages/db/groups.sql` migration creates `group_orders`, `group_members` and `group_lines`. `db:migrate` includes it. With the maintainer's approval, Vercel Production `MIGRATE_ON_BUILD=1` is temporarily saved for the next push. The default `apps/web` build hook runs migrations after a successful build. After verifying the deployment and a group checkout, restore the flag to `0`. The new features and changed agent require post-push production verification before submission.
+
+**Targeted production retry:** `node evals/run.mjs --intents --ids 3,6,10,16,20,21 --url https://twiggy-genie-web-blush.vercel.app` attempted the six earlier failures on the old deployed version: 2/6 literal, 3/6 feasibility-adjusted, with one agent failure and one network failure. This is a diagnostic subset, not a replacement for the 25-case baseline. Report: `evals/results/intents-2026-12-27T17-27-06.535Z.json`. New host fixes had not been deployed during that retry; do not claim all failed cases are resolved in production.
+
+Final local validation for these additions: **91 tests passed, 5 PostgreSQL-only checks skipped; typecheck and production build passed**. The group address-redaction regression passed separately. Live Gemini verification and audible speech playback for the new code are pending the maintainer push and deployment.

@@ -3,6 +3,8 @@ export type Constraints = {
   maxEtaMinutes?: number;
   allergens: string[];
   diet?: 'veg' | 'jain';
+  restaurantName?: string;
+  maxSpice?: number;
 };
 
 const knownAllergens: Record<string, string> = {
@@ -29,6 +31,9 @@ export function mergeConstraints(previous: Constraints, message: string): Constr
   const time = text.match(/(?:within|under|in|at most|maximum|max)\s*(\d{1,3})\s*(?:minutes?|mins?)\b/i);
   const maxTotal = money ? Number(money[1] ?? money[2]) : undefined;
   const maxEtaMinutes = time ? Number(time[1]) : undefined;
+  const venue = text.match(/\bfrom\s+([\p{L}\d][\p{L}\d '&-]{1,79})(?=[,.?!]|$)/u)?.[1]?.trim();
+  const restaurantName = venue && !/^(?:any|the same|another|here|there|my cart|the cart|your cart|this cart|the menu)\b/.test(venue)
+    ? venue.replace(/\s+(?:instead|please|and (?:show|preview|add|order)|for (?:me|two|one))\b.*$/, '').trim() : previous.restaurantName;
   const exclusions = new Set(previous.allergens);
   const diet = /\bjain\b/i.test(text) ? 'jain' :
     /\b(?:vegetarian|veg)\b/i.test(text) && !/\bnon[- ]?veg/i.test(text) ? 'veg' : undefined;
@@ -44,6 +49,8 @@ export function mergeConstraints(previous: Constraints, message: string): Constr
     maxTotal: maxTotal === undefined ? previous.maxTotal : Math.min(previous.maxTotal ?? Infinity, maxTotal),
     maxEtaMinutes: maxEtaMinutes === undefined ? previous.maxEtaMinutes : Math.min(previous.maxEtaMinutes ?? Infinity, maxEtaMinutes),
     allergens: [...exclusions],
+    ...(restaurantName ? { restaurantName } : {}),
+    ...(previous.maxSpice !== undefined ? { maxSpice: previous.maxSpice } : {}),
     ...(previous.diet === 'jain' || diet === 'jain' ? { diet: 'jain' as const } :
       previous.diet || diet ? { diet: 'veg' as const } : {})
   };

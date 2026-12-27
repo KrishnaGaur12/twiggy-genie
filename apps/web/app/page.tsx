@@ -3,13 +3,15 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createAuthClient } from 'better-auth/react';
 
+import { appendReply, trackingMessages, speakReply, type ChatMessage } from '../lib/chat-features';
+
 const auth = createAuthClient();
 type Item = { dish_id: string; name: string; quantity: number; unit_price: number; subtotal: number };
 type Cart = { items: Item[]; total: number; eta_minutes: number | null; warnings: string[]; default_budget: number | null };
 type Preview = Cart & { address: { city: string; address_line: string }; requires_second_confirmation: boolean };
 type OrderEvent = { status: string; at: string };
 type Order = { order_id: string; status: string; eta_minutes: number; total?: number; events?: OrderEvent[] };
-type Message = { role: 'user' | 'assistant'; content: string };
+type Message = ChatMessage;
 type StreamEvent = { type: string; data: unknown };
 type Trace = { name: string; summary?: string; code?: string };
 type SpeechRecognitionLike = {
@@ -65,6 +67,11 @@ export default function GeniePage() {
   const [error, setError] = useState('');
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [listening, setListening] = useState(false);
+  const [speakingEnabled, setSpeakingEnabled] = useState(false);
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const trackingSeen = useRef(new Set<string>());
+  const voiceReplies = useRef(false);
+  const [weatherSuggestion, setWeatherSuggestion] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLInputElement>(null);
@@ -78,7 +85,8 @@ export default function GeniePage() {
     if (saved === 'dark' || saved === 'light') setTheme(saved);
     const win = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
     setVoiceSupported(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
-    return () => { recognitionRef.current?.stop(); };
+    setSpeechSupported('speechSynthesis' in window);
+    return () => { recognitionRef.current?.stop(); window.speechSynthesis?.cancel(); };
   }, []);
 
   const switchTheme = (next: 'dark' | 'light') => {
@@ -103,6 +111,10 @@ export default function GeniePage() {
         if (!active) return;
         if (!response.ok) throw new Error();
         setHasProfile(Boolean(data.profile));
+        if (data.profile?.city) {
+          void fetch('/api/weather?city=' + encodeURIComponent(data.profile.city)).then(r => r.ok ? r.json() : null)
+            .then(weather => { if (active && weather?.suggestion) setWeatherSuggestion(weather.suggestion); }).catch(() => {});
+        }
         if (data.profile) {
           const [history, latest] = await Promise.all([fetch('/api/chat'), fetch('/api/orders')]);
           if (history.ok) {
@@ -120,6 +132,12 @@ export default function GeniePage() {
     void load();
     return () => { active = false; };
   }, [session.data?.user?.id, refreshCart]);
+
+  useEffect(() => {
+    if (!order) return;
+    const updates = trackingMessages(order, trackingSeen.current);
+    if (updates.length) setMessages(current => [...current, ...updates]);
+  }, [order]);
 
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, traces, preview, optionChips]);
 
@@ -167,8 +185,12 @@ export default function GeniePage() {
     setPreview(null);
     setTraces([]);
     setOptionChips([]);
-    setMessages(current => [...current, { role: 'user', content: message }, { role: 'assistant', content: '' }]);
+    const replyId = crypto.randomUUID();
+    window.speechSynthesis?.cancel();
+    setMessages(current => [...current, { role: 'user', content: message }, { id: replyId, role: 'assistant', content: '' }]);
     let gotText = false;
+    let replyText = '';
+    let failed = false;
     try {
       const response = await fetch('/api/chat', {
         method: 'POST',
@@ -182,8 +204,8 @@ export default function GeniePage() {
       const handle = (event: StreamEvent) => {
         if (event.type === 'text' && typeof event.data === 'string') {
           gotText = true;
-          setMessages(current => current.map((item, index) => index === current.length - 1
-            ? { ...item, content: item.content + event.data } : item));
+          replyText += event.data;
+          setMessages(current => appendReply(current, replyId, event.data as string));
         }
         if (event.type === 'preview') setPreview(event.data as Preview);
         if (event.type === 'order') setOrder(event.data as Order);
@@ -196,6 +218,7 @@ export default function GeniePage() {
           setTraces(current => [...current, { name: trace.name, summary: trace.summary, code: trace.result?.code }]);
         }
         if (event.type === 'error') {
+          failed = true;
           const detail = event.data as { message?: string };
           setError(detail.message ?? 'Genie could not finish that request.');
         }
@@ -210,9 +233,11 @@ export default function GeniePage() {
       }
       if (buffer.trim()) handle(JSON.parse(buffer));
     } catch {
+      failed = true;
       setError('The connection was interrupted. Check your cart before trying again.');
     } finally {
-      if (!gotText) setMessages(current => current.filter((item, index) => index !== current.length - 1 || item.content));
+      if (!gotText) setMessages(current => current.filter(item => item.id !== replyId || item.content));
+      if (!failed && voiceReplies.current && replyText) speakReply(replyText);
       await refreshCart();
       setBusy(false);
     }
@@ -251,13 +276,14 @@ export default function GeniePage() {
     };
     const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Ctor) return;
+    window.speechSynthesis?.cancel();
     const recognition = new Ctor();
     recognition.lang = 'en-IN';
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
     recognition.onresult = event => {
       const transcript = event.results[0]?.[0]?.transcript?.trim();
-      if (transcript) setInput(transcript);
+      if (transcript) { setInput(transcript); voiceReplies.current = true; setSpeakingEnabled(true); }
     };
     recognition.onerror = () => setListening(false);
     recognition.onend = () => setListening(false);
@@ -353,7 +379,7 @@ export default function GeniePage() {
 
           {/* Quick Pill Row */}
           <div className="pill-row">
-            {suggestions.map((s, idx) => (
+            {(weatherSuggestion ? [weatherSuggestion, ...suggestions.slice(1)] : suggestions).map((s, idx) => (
               <button type="button" key={s} className={'filter-pill' + (idx === 0 ? ' active' : '')} disabled={busy || !hasProfile} onClick={() => void send(s)}>
                 {s}
               </button>
@@ -426,6 +452,7 @@ export default function GeniePage() {
                   <span className="genie-orb" aria-hidden="true" style={{ width: 22, height: 22 }} />
                   <input ref={composerRef} value={input} onChange={e => setInput(e.target.value)} placeholder="Ask Genie: spicy veg under ₹300, no peanuts…" aria-label="Your message" disabled={!hasProfile || busy} maxLength={2000} />
                   {voiceSupported && <button type="button" className={'mic-btn' + (listening ? ' listening' : '')} onClick={toggleVoice} disabled={!hasProfile || busy} aria-label={listening ? 'Stop voice input' : 'Start voice input'}>{listening ? 'Stop' : 'Mic'}</button>}
+                  {speechSupported && <button type="button" className="mic-btn" aria-label={speakingEnabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} aria-pressed={speakingEnabled} onClick={() => { const enabled = !speakingEnabled; voiceReplies.current = enabled; setSpeakingEnabled(enabled); if (!enabled) window.speechSynthesis.cancel(); else { const latest = messages.filter(m => m.role === 'assistant' && m.content).at(-1); if (latest) speakReply(latest.content); } }}>{speakingEnabled ? 'Voice on' : 'Voice off'}</button>}
                   <button className="primary" disabled={!input.trim() || !hasProfile || busy}>Send</button>
                 </form>
                 <p className="hint">Orders only place after your explicit whole-message confirmation.</p>
@@ -437,7 +464,7 @@ export default function GeniePage() {
                 <div className="tile-head">
                   <div>
                     <h2>Your Cart</h2>
-                    <p className="tile-sub">Atomic single-restaurant cart</p>
+                    <p className="tile-sub">Atomic single-restaurant cart · <a href="/group">Group order</a></p>
                   </div>
                   <span className="badge-pill">{itemCount} items</span>
                 </div>
