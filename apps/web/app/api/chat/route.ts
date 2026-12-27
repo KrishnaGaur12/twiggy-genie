@@ -37,9 +37,20 @@ export async function POST(request: Request) {
   if (!await allowRequest(pool, 'chat', session.user.id, 30)) return Response.json({ code: 'RATE_LIMITED' }, { status: 429 });
   const encoder = new TextEncoder();
   const secret = process.env.BETTER_AUTH_SECRET;
+  let disconnected = false;
+  let keepAlive: ReturnType<typeof setInterval> | undefined;
   const stream = new ReadableStream({
+    cancel() {
+      disconnected = true;
+      clearInterval(keepAlive);
+    },
     async start(controller) {
-      const send = (type: string, data: unknown) => controller.enqueue(encoder.encode(JSON.stringify({ type, data }) + '\n'));
+      const send = (type: string, data: unknown) => {
+        if (!disconnected) controller.enqueue(encoder.encode(JSON.stringify({ type, data }) + '\n'));
+      };
+      // Flush headers before model work. A heartbeat is never a completed turn.
+      send('heartbeat', {});
+      keepAlive = setInterval(() => send('heartbeat', {}), 5000);
       try {
         await runTurn(chatDatabase(), session.user.id, input.data.message, origin, secret, send, {
           onTelemetry: (usage) => send('usage', { model: usage.model, tool_calls: usage.toolCalls, input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, model_called: usage.modelCalled, available: usage.usageAvailable, outcome: usage.outcome })
@@ -49,7 +60,8 @@ export async function POST(request: Request) {
         send('error', { code, message: code === 'PROFILE_REQUIRED'
           ? 'Save your delivery preferences before ordering.' : 'Genie could not complete that request. Please try again.' });
       } finally {
-        controller.close();
+        clearInterval(keepAlive);
+        if (!disconnected) controller.close();
       }
     }
   });

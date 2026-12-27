@@ -1,3 +1,4 @@
+import { readChatEvents, committedTurn, sendRequest } from './stream.mjs';
 import { readFile, mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -97,18 +98,14 @@ function checkOrderViolations(order, profile, expect) {
   return violations;
 }
 
-async function parseStream(response) {
-  const raw = await response.text();
-  return raw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-}
-
-async function runSingleIntent(intent, runIndex) {
+async function runSingleIntent(intent, runIndex, progress) {
   const origin = new URL(base).origin;
-  const headers = { origin, 'content-type': 'application/json' };
+  // Keep each request independent of sockets left idle during model generation.
+  const headers = { connection: 'close', origin, 'content-type': 'application/json' };
   const email = `eval-${intent.id}-${runIndex}-${randomUUID().slice(0, 8)}@example.invalid`;
   // A 429 rejects the signup before account creation. Respect Retry-After;
   // never replay a signup after a network error or retry chat/order mutations.
-  const signupRequest = () => fetch(base + '/api/auth/sign-up/email', { signal: AbortSignal.timeout(15000),
+  const signupRequest = () => sendRequest(base + '/api/auth/sign-up/email', { signal: AbortSignal.timeout(15000),
     method: 'POST', headers,
     body: JSON.stringify({ name: 'Eval Runner', email, password: randomUUID() })
   });
@@ -120,9 +117,11 @@ async function runSingleIntent(intent, runIndex) {
     signup = await signupRequest();
   }
   if (!signup.ok) throw new Error(`Signup failed (${signup.status})`);
+  await signup.body?.cancel();
   const cookie = signup.headers.get('set-cookie').split(';')[0];
 
-  const profRes = await fetch(base + '/api/profile', { signal: AbortSignal.timeout(15000),
+  progress.stage = 'profile';
+  const profRes = await sendRequest(base + '/api/profile', { signal: AbortSignal.timeout(15000),
     method: 'PUT',
     headers: { ...headers, cookie },
     body: JSON.stringify({
@@ -135,13 +134,16 @@ async function runSingleIntent(intent, runIndex) {
   });
   if (!profRes.ok) throw new Error(`Profile save failed (${profRes.status})`);
 
-  const tokRes = await fetch(base + '/api/tokens', { signal: AbortSignal.timeout(15000), method: 'POST', headers: { ...headers, cookie } });
+  await profRes.body?.cancel();
+  progress.stage = 'token';
+  const tokRes = await sendRequest(base + '/api/tokens', { signal: AbortSignal.timeout(15000), method: 'POST', headers: { ...headers, cookie } });
   if (!tokRes.ok) throw new Error(`Token issue failed (${tokRes.status})`);
   const { token } = await tokRes.json();
 
+  progress.stage = 'mcp_connect';
   const client = new Client({ name: 'twiggy-eval', version: '1.0.0' });
   await client.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), {
-    requestInit: { headers: { Authorization: 'Bearer ' + token } },
+    requestInit: { headers: { connection: 'close', Authorization: 'Bearer ' + token } },
     fetch: (url, init) => {
       const timeout = AbortSignal.timeout(15000);
       return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
@@ -164,21 +166,53 @@ async function runSingleIntent(intent, runIndex) {
   let usageIncomplete = false;
   let actualModel = null;
 
+  const recoveredTurns = [];
+  async function recover(message) {
+    for (const delay of [0, 1500, 3000]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      try {
+        const response = await fetch(base + '/api/chat', {
+          headers: { ...headers, cookie }, cache: 'no-store', signal: AbortSignal.timeout(5000)
+        });
+        if (!response.ok) return null;
+        const saved = committedTurn(await response.json(), chatTurns, message);
+        if (saved) {
+          recoveredTurns.push(progress.stage);
+          usageIncomplete = true;
+          const events = [{ type: 'text', data: saved.text }];
+          if (saved.preview) events.push({ type: 'preview', data: saved.preview });
+          return events;
+        }
+      } catch { /* Only retry the read of committed state. */ }
+    }
+    return null;
+  }
+
   async function chat(message) {
     chatTurns++;
-    const res = await fetch(base + '/api/chat', { signal: AbortSignal.timeout(65000),
-      method: 'POST',
-      headers: { ...headers, cookie },
-      body: JSON.stringify({ message })
-    });
-    if (!res.ok) {
-      errorCode = `HTTP_${res.status}`;
-      return [];
+    progress.stage = 'chat_headers_' + chatTurns;
+    let events;
+    try {
+      const res = await sendRequest(base + '/api/chat', {
+        signal: AbortSignal.timeout(65000), method: 'POST',
+        headers: { ...headers, cookie }, body: JSON.stringify({ message })
+      });
+      if (!res.ok) {
+        errorCode = 'HTTP_' + res.status;
+        return [];
+      }
+      progress.stage = 'chat_stream_' + chatTurns;
+      events = await readChatEvents(res);
+    } catch (error) {
+      events = await recover(message);
+      if (!events) throw error;
     }
-    const events = await parseStream(res);
-    if (!events.some(ev => ev.type === 'done' || ev.type === 'error')) {
-      errorCode = 'INCOMPLETE_STREAM';
-      return [];
+    if (!recoveredTurns.includes(progress.stage) && !events.some(ev => ev.type === 'done' || ev.type === 'error')) {
+      events = await recover(message);
+      if (!events) {
+        errorCode = 'INCOMPLETE_STREAM';
+        return [];
+      }
     }
     for (const ev of events) {
       if (ev.type === 'tool') toolCalls += 1;
@@ -218,6 +252,7 @@ async function runSingleIntent(intent, runIndex) {
       }
     }
 
+    progress.stage = 'tracking';
     let tracked;
     // Only read-only tracking is retried; chat and checkout mutations are never replayed.
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -257,6 +292,7 @@ async function runSingleIntent(intent, runIndex) {
     return {
       intent_id: intent.id,
       run: runIndex,
+      recovered_turns: recoveredTurns,
       literal_pass: literalPass,
       feasibility_adjusted_pass: feasibilityAdjustedPass,
       honest_no_match: honestNoMatch,
@@ -287,12 +323,13 @@ for (let r = 1; r <= repeats; r += 1) {
   for (const intent of intents) {
     let row;
     const caseStartedAt = Date.now();
-    try { row = await runSingleIntent(intent, r); }
+    const progress = { stage: 'signup' };
+    try { row = await runSingleIntent(intent, r, progress); }
     catch (error) {
       const failure = error?.name === 'TimeoutError' ? 'TIMEOUT' :
         /^(Signup|Profile save|Token issue) failed \(\d{3}\)$/.test(error?.message) ? error.message : 'RUNNER_OR_NETWORK_ERROR';
       row = { intent_id: intent.id, run: r, literal_pass: false, feasibility_adjusted_pass: false,
-        honest_no_match: false, violations: [], error_code: failure,
+        honest_no_match: false, violations: [], error_code: failure, failed_stage: progress.stage,
         model: null, input_tokens: 0, output_tokens: 0, usage_events: 0, chat_turns: 0, usage_incomplete: true, asked_user: false,
         previewed: false, placed: false, second_confirmation_seen: false, total: null,
         items: [], tool_calls: 0, tool_calls_complete: false, latency_ms: Date.now() - caseStartedAt, reasons: [failure] };
@@ -317,6 +354,7 @@ const summary = {
   output_tokens: results.reduce((sum, r) => sum + r.output_tokens, 0),
   usage_complete: results.every(r => r.usage_events > 0 && r.usage_events === r.chat_turns && !r.usage_incomplete && !r.error_code),
   estimated_cost_usd: results.every(r => r.usage_events > 0 && r.usage_events === r.chat_turns && !r.usage_incomplete && !r.error_code && rates[r.model]) ? results.reduce((sum, r) => sum + (r.input_tokens * rates[r.model].input + r.output_tokens * rates[r.model].output) / 1e6, 0) : null,
+  recovered_turns: results.reduce((sum, r) => sum + (r.recovered_turns?.length ?? 0), 0),
   runs: results.length,
   literal_pass_count: results.filter(r => r.literal_pass).length,
   feasibility_adjusted_pass_count: results.filter(r => r.feasibility_adjusted_pass).length,
@@ -338,6 +376,7 @@ await writeFile(mdPath, `# ${summary.runs}-Intent Eval Results (${summary.starte
 
 - **Target:** ${summary.target}
 - **Model:** \`${summary.model}\`
+- **Turns recovered from saved history:** ${summary.recovered_turns}
 - **Runs:** ${summary.runs}
 - **Literal pass:** ${summary.literal_pass_count}/${summary.runs}
 - **Feasibility-adjusted pass:** ${summary.feasibility_adjusted_pass_count}/${summary.runs}

@@ -8,13 +8,13 @@ import { orderService } from '../packages/core/src/orders';
 import { getMenu } from '../packages/core/src/menu';
 import { searchRestaurants, restaurantInput } from '../packages/mcp/search';
 import { places, menus } from '../packages/core/src/catalogue';
-const bridge = vi.hoisted(() => ({ run: async (_tools: Record<string, any>): Promise<void> => { }, call: async (_input: any) => ({}) as any, fail: false }));
+const bridge = vi.hoisted(() => ({ run: async (_tools: Record<string, any>): Promise<void> => { }, call: async (_input: any) => ({}) as any, fail: false, stallUsage: false }));
 vi.mock('@ai-sdk/mcp', () => ({ createMCPClient: async () => ({ close: async () => { }, callTool: (input: any) => bridge.call(input), tools: async () => Object.fromEntries(['search_restaurants', 'get_menu', 'add_to_cart', 'view_cart', 'update_cart_item', 'preview_order', 'track_order', 'get_order_history'].map(name => [name, {}])) }) }));
 vi.mock('ai', async (original) => ({ ...await original<typeof import('ai')>(), streamText: ({ tools }: any) => ({
         fullStream: (async function* () { await bridge.run(tools); if (bridge.fail)
             yield { type: 'error' };
         else
-            yield { type: 'text-delta', text: 'Review the verified preview before confirming.' }; })(), totalUsage: Promise.resolve({ inputTokens: 100, outputTokens: 20 })
+            yield { type: 'text-delta', text: 'Review the verified preview before confirming.' }; })(), totalUsage: bridge.stallUsage ? new Promise(() => {}) : Promise.resolve({ inputTokens: 100, outputTokens: 20 })
     }) }));
 import { runTurn, type TurnTelemetry } from '../packages/agent/src/runner';
 const db = new PGlite();
@@ -249,4 +249,31 @@ test('diet labels are filters while named food stays searchable', async () => {
         expect(searches[0]).toEqual({ veg_only: true, exclude_allergens: ['gluten'] });
         expect(searches[1]).toMatchObject({ query: 'Jain paneer', exclude_allergens: ['gluten'] });
     } finally { bridge.call = original; }
+});
+
+test('a stalled usage report cannot prevent a verified preview or lock the next turn', async () => {
+    await fresh();
+    bridge.stallUsage = true;
+    try {
+        const result = await turn('Add a dish', initial);
+        expect(result.telemetry?.usageAvailable).toBe(false);
+        expect(result.events.at(-1)?.type).toBe('done');
+        expect(result.events.some(e => e.type === 'order')).toBe(false);
+        expect((await turn('yes')).events.filter(e => e.type === 'order')).toHaveLength(1);
+    } finally { bridge.stallUsage = false; }
+}, 4000);
+
+test('empty search is explained and a later match clears that outcome', async () => {
+    await fresh();
+    const empty = await turn('Find a missing dish', async tools => {
+        await tools.search_restaurants.execute({ query: 'NoSuchDishAnywhere' });
+    });
+    expect(empty.events.filter(e => e.type === 'text').map(e => e.data).join('')).toContain('No restaurants matched');
+    expect(empty.events.some(e => e.type === 'preview')).toBe(false);
+    await fresh();
+    const expanded = await turn('Show other options too', async tools => {
+        await tools.search_restaurants.execute({ query: 'NoSuchDishAnywhere' });
+        await tools.search_restaurants.execute({});
+    });
+    expect(expanded.events.filter(e => e.type === 'text').map(e => e.data).join('')).not.toContain('No restaurants matched');
 });

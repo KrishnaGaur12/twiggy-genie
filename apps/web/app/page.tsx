@@ -204,6 +204,7 @@ export default function GeniePage() {
     let failed = false;
     try {
       const response = await fetch('/api/chat', {
+        signal: AbortSignal.timeout(65000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message })

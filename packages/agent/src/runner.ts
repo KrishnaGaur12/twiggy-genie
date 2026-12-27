@@ -485,7 +485,9 @@ export async function runTurn(
     telemetry.modelCalled = true;
     const result = streamText({
       model: google(modelName),
-      maxRetries: 2,
+      maxRetries: 1,
+      // Leave time for safe cart recovery, state persistence and token cleanup.
+      timeout: { stepMs: 22000, chunkMs: 15000 },
       onStepEnd: ({ usage }) => {
         telemetry.inputTokens += usage.inputTokens ?? 0;
         telemetry.outputTokens += usage.outputTokens ?? 0;
@@ -510,8 +512,8 @@ export async function runTurn(
       // The UI already has the verified preview or options. No further model
       // request is needed until the user answers.
       stopWhen: [isStepCount(options.maxSteps ?? 12), () => Boolean(row.pending_confirmation || askedQuestion)],
-      abortSignal: AbortSignal.timeout(Math.max(1000, Math.min(options.timeoutMs ?? 50000,
-        52000 - Math.round(performance.now() - startedAt))))
+      abortSignal: AbortSignal.timeout(Math.max(1000, Math.min(options.timeoutMs ?? 42000,
+        44000 - Math.round(performance.now() - startedAt))))
     });
     let text = '';
     let modelFailed = false;
@@ -548,12 +550,23 @@ export async function runTurn(
       text += (text ? '\n' : '') + fallback;
       send('text', (text === fallback ? '' : '\n') + fallback);
     }
-    try {
-      const usage = await result.totalUsage;
-      telemetry.usageAvailable = !modelFailed && typeof usage.inputTokens === 'number' && typeof usage.outputTokens === 'number';
-      telemetry.inputTokens = usage.inputTokens ?? 0;
-      telemetry.outputTokens = usage.outputTokens ?? 0;
-    } catch { /* Usage telemetry is best-effort. */ }
+    // Usage is optional. A provider may never resolve totalUsage after abort.
+    // Preserve partial step counts and never hold the user's lock waiting for it.
+    if (!modelFailed) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const usage = await Promise.race([
+          result.totalUsage,
+          new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 500); })
+        ]);
+        if (usage) {
+          telemetry.usageAvailable = typeof usage.inputTokens === 'number' && typeof usage.outputTokens === 'number';
+          telemetry.inputTokens = usage.inputTokens ?? telemetry.inputTokens;
+          telemetry.outputTokens = usage.outputTokens ?? telemetry.outputTokens;
+        }
+      } catch { /* Step usage remains a lower bound. */ }
+      finally { clearTimeout(timer); }
+    }
     if (!modelFailed && row.pending_preview) {
       const preview = row.pending_preview;
       const items = Array.isArray(preview.items) ? preview.items.map(item => item.quantity + ' x ' + item.name).join(', ') : '';
@@ -561,6 +574,15 @@ export async function runTurn(
         ', ETA ' + preview.eta_minutes + ' minutes. Review the preview and confirm to order.';
       text += summary;
       send('text', summary);
+    }
+    // Surface the verified search outcome even when the model only suggests a
+    // different cuisine. A later successful search supersedes an empty one.
+    if (!modelFailed && lastSearchEmpty && !cartChanged && !row.pending_preview && !askedQuestion &&
+        telemetry.toolNames.at(-1) === 'search_restaurants') {
+      const note = (text.trim() ? '\n' : '') +
+        'No restaurants matched the last search with your filters. Try another dish or cuisine with the same dietary restrictions.';
+      text += note;
+      send('text', note);
     }
     if (askedQuestion && !row.pending_preview && !text.includes(askedQuestion)) {
       const question = (text.trim() ? '\n' : '') + askedQuestion;

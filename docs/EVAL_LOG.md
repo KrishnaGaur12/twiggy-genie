@@ -86,3 +86,34 @@ The production MCP suite passed all 22 HTTP checks. Two checks require direct da
 Local typecheck and production build passed. The suite passed 103 tests, including 15 adversarial cases. Five checks require a disposable PostgreSQL database and were skipped. Scripted multi-turn tests covered single-item quantity changes, ambiguous carts, budget refusal, a less-spicy swap and invalidation of stale approvals. These tests exercise the host with a scripted model.
 
 The new host stops generation after a preview or question, handles simple quantity edits without a model call, and counts internal cart and menu validation reads in tool telemetry. The runner now bounds MCP requests as well as setup and chat. The live results above predate these host changes. Repeat the 25-intent run after deployment to measure them.
+
+## Live evaluation on 9097cf3 with the updated client
+
+The [previous run](../evals/results/intents-2026-12-29T20-52-14.052Z.json) had 18 literal passes, 21 adjusted passes and four timeouts (6, 8, 12 and 24). The [first run with incremental stream handling](../evals/results/intents-2026-12-29T21-01-33.303Z.json) reached 20 literal and 24 adjusted passes. Case 17 failed before chat response headers arrived. No timeout or constraint violation was recorded in that run. Neither benchmark incorporates separate retries.
+
+One live run against `9097cf3` used `gemini-3.5-flash-lite` for 25 sample intents. The table counts each case once. Separate retries are excluded.
+
+| Measure | Result |
+| --- | --- |
+| Literal success | **20/25** |
+| Feasibility-adjusted success | **24/25** |
+| Detected constraint violations | 0 |
+| Timeouts / other errors | 0 / 0 |
+| Turns recovered from saved history | 0 |
+| Mean tool calls | 4.28 |
+| Latency (mean / median / p95) | 13.16 s / 13.65 s / 22.34 s |
+| Model cost | USD 0.0624 estimated |
+
+The adjusted score also credits a safe no-match response for an unavailable request. This applied to cases 5, 6, 15, 20. The grader checks recorded orders and selected constraints. It cannot verify every detail of a conversation.
+
+Case 10 placed no order. The grader did not detect a refusal or alternative for the soy-free Chinese request. The report does not retain the wording of the reply.
+
+The live run used the updated evaluation client. The local changes add an explicit message after an empty final search, send chat heartbeats and limit model and telemetry waits. They need a post-deployment run to measure their effect.
+
+[Full report](../evals/results/intents-2026-12-29T21-07-29.120Z.json) and [run summary](../evals/results/intents-2026-12-29T21-07-29.120Z.md). The runner now requests fresh connections, releases unused bodies and consumes newline-delimited events as they arrive. It can finish after both completion and usage events. If usage is late, it waits up to two seconds after completion. A preview alone never triggers approval. Exceptions include the request stage without recording secrets or raw inputs. No scoring criteria were changed.
+
+If response delivery fails, the client checks the authenticated history on the new account for this case. It accepts only the exact expected turn count, matching user text and a saved assistant reply. A pending preview must also have items, a total and an unexpired confirmation. The client still verifies the order via MCP. Recovered turns are counted separately and cannot supply missing token usage. A write may reconnect once for a DNS or connection failure known to precede dispatch. An ambiguous write is never replayed.
+
+The local agent explicitly explains an empty final restaurant search when no cart edit, clarification or preview followed. A regression test verifies that a later successful search removes the empty result. This change needs live verification for case 10.
+
+The server changes send a heartbeat immediately and every five seconds, reserve time for cleanup and limit the wait for optional usage totals to 500 ms. Local tests covered delayed telemetry, disconnects, partial streams and single checkout after a delayed response. No database migration is needed.

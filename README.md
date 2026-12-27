@@ -107,11 +107,26 @@ The catalogue covers Bengaluru, Mumbai, Delhi, Hyderabad, Pune and Chennai. Grou
 
 ## Testing and evaluations
 
-Twiggy Genie has **103 passing local tests**, successful TypeScript validation and a production build. Five PostgreSQL-only checks were skipped locally. The 15-case adversarial suite covers dietary restrictions, allergen protection, injected descriptions, budgets and confirmation security.
+**116 local tests passed**, including 15 adversarial cases. TypeScript validation and the production build passed. Five checks require a disposable PostgreSQL database and were skipped. On Vercel, 22 MCP checks passed, including checkout through both SDK versions. Two database-only checks were skipped.
 
-The 25-intent live run on commit `2ff4b71` used `gemini-3.5-flash-lite`. It recorded **15/25 literal passes**, **19/25 feasibility-adjusted passes** and **0 detected constraint violations** in the covered checks. The adjusted score also credits a safe explanation when the exact request is unavailable. The run included 5 timeouts. Mean latency was 25.6 s and mean tool calls were 3.56 as a lower bound. Reported tokens account for an estimated USD 0.0860. Missing telemetry prevents a full cost estimate.
+One live run against `9097cf3` used `gemini-3.5-flash-lite` for 25 sample intents. The table counts each case once. Separate retries are excluded.
 
-On the same deployment, 22 live MCP checks passed, including checkout with both SDK versions and the INR 2,000 and 2,001 boundary cases. Two database-only checks were skipped. The local changes to quantity edits, confirmation handling and timeouts need a new deployment before their live impact can be measured.
+| Measure | Result |
+| --- | --- |
+| Literal success | **20/25** |
+| Feasibility-adjusted success | **24/25** |
+| Detected constraint violations | 0 |
+| Timeouts / other errors | 0 / 0 |
+| Turns recovered from saved history | 0 |
+| Mean tool calls | 4.28 |
+| Latency (mean / median / p95) | 13.16 s / 13.65 s / 22.34 s |
+| Model cost | USD 0.0624 estimated |
+
+The adjusted score also credits a safe no-match response for an unavailable request. This applied to cases 5, 6, 15, 20. The grader checks recorded orders and selected constraints. It cannot verify every detail of a conversation.
+
+Case 10 placed no order. The grader did not detect a refusal or alternative for the soy-free Chinese request. The report does not retain the wording of the reply.
+
+The live run used the updated evaluation client. The local changes add an explicit message after an empty final search, send chat heartbeats and limit model and telemetry waits. They need a post-deployment run to measure their effect.
 
 ### Run the checks
 
@@ -134,8 +149,8 @@ The runner creates synthetic accounts and simulated orders, makes model requests
 
 **Results and evidence**
 
-- [Full evaluation report](evals/results/intents-2026-12-29T20-32-54.832Z.json)
-- [Results summary](evals/results/intents-2026-12-29T20-32-54.832Z.md)
+- [Full evaluation report](evals/results/intents-2026-12-29T21-07-29.120Z.json)
+- [Results summary](evals/results/intents-2026-12-29T21-07-29.120Z.md)
 - [Evaluation and regression log](docs/EVAL_LOG.md)
 
 ## Architecture and limits
