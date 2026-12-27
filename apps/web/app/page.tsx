@@ -293,7 +293,7 @@ export default function GeniePage() {
           </a>
           <div className="welcome-text">
             Welcome, {userName}
-            <span>Twiggy Genie · Liquid Glass</span>
+            <span>Twiggy Genie</span>
           </div>
         </div>
 
